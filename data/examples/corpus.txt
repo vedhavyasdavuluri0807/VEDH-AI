@@ -1,0 +1,26 @@
+VEDH-AI is an independent open-source artificial intelligence research project built from scratch using PyTorch.
+A decoder-only Transformer processes token embeddings and learned positional embeddings through causal self-attention layers.
+Causal attention masks future positions so each token attends only to itself and preceding context tokens.
+Layer normalization stabilizes activations before self-attention and feed-forward transformations in every block.
+Residual connections carry information across Transformer layers and preserve gradient flow during backpropagation.
+Byte Pair Encoding builds a compact subword vocabulary directly from local text corpora without external pretrained files.
+Special tokens mark sequence boundaries and padding positions for batch training and autoregressive generation.
+Autoregressive decoding samples one token at a time using temperature scaling, top-k filtering, and nucleus top-p selection.
+Cross-entropy loss measures how accurately the language head predicts the next token across training sequences.
+Perplexity equals the exponential of validation cross-entropy loss and reflects sequence uncertainty on held-out documents.
+AdamW optimization decouples weight decay from gradient momentum updates across linear and embedding parameters.
+Gradient clipping bounds update norms to prevent unstable parameter jumps on small or noisy batches.
+Learning rate warmup smoothly raises the step size before cosine decay reduces it toward the minimum rate.
+Mixed precision training uses half-precision arithmetic on CUDA tensor cores while keeping master accumulation stable.
+Document-level train and validation splitting prevents overlapping chunks from leaking across evaluation splits.
+A trainable decision head projects pooled hidden states into action logits over observe, analyze, plan, respond, ask, wait, and stop.
+Invalid action masking blocks prohibited choices before softmax normalization during autonomous decision steps.
+Controlled simulated environments provide state transitions, observations, rewards, and safe episode termination.
+SQLite episodic memory records observations, decisions, outcomes, and rewards across runs for later inspection.
+Recording history in a local database preserves experience logs without changing neural network weights.
+Checkpoints store model parameters, optimizer states, scheduler steps, and configuration metadata on disk.
+Reproducible random seeds ensure deterministic initialization, dataset shuffling, and repeatable experiments.
+Hardware inspection detects available CPU threads, system memory, disk space, and CUDA GPU capacity.
+Out-of-memory error handling clears CUDA caches cleanly and recommends smaller batch sizes or lightweight configs.
+Safe research engineering requires honest reporting of actual measured loss, accuracy, and system limits.
+
