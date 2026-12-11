@@ -1,11 +1,13 @@
-"""Local language model training pipeline for VEDH-AI."""
+"""Reliable local language model training pipeline for VEDH-AI."""
 
 from __future__ import annotations
 
 import csv
 import json
 import math
+import os
 import random
+import shutil
 import signal
 import time
 from dataclasses import dataclass, field
@@ -18,7 +20,9 @@ from torch.utils.data import DataLoader
 
 from training.dashboard import DashboardSnapshot, TerminalTrainingDashboard
 from training.dataset import build_language_datasets
+from training.train_tokenizer import verify_tokenizer_checkpoint_compatibility
 from vedh.config import VEDHConfig, detect_hardware, resolve_device_and_precision
+from vedh.generation import generate_text
 from vedh.model import VEDHModel
 from vedh.tokenizer import ByteLevelBPETokenizer
 
@@ -37,6 +41,42 @@ def compute_perplexity(loss_value: float) -> float:
     if not math.isfinite(loss_value):
         return float("inf")
     return float(math.exp(min(loss_value, 20.0)))
+
+
+def check_disk_space(target_dir: str | Path, min_free_mb: float = 128.0) -> float:
+    """Ensure sufficient free disk space before writing checkpoints or logs."""
+    path = Path(target_dir)
+    path.mkdir(parents=True, exist_ok=True)
+    free_mb = shutil.disk_usage(path).free / (1024 ** 2)
+    if free_mb < min_free_mb:
+        raise RuntimeError(
+            f"Insufficient disk space in '{path}': {free_mb:.1f} MB free < {min_free_mb:.1f} MB required."
+        )
+    return round(free_mb, 2)
+
+
+def _capture_rng_state() -> Dict[str, Any]:
+    state: Dict[str, Any] = {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch": torch.get_rng_state(),
+    }
+    if torch.cuda.is_available():
+        state["cuda"] = torch.cuda.get_rng_state_all()
+    return state
+
+
+def _restore_rng_state(state: Optional[Dict[str, Any]]) -> None:
+    if not state:
+        return
+    if "python" in state:
+        random.setstate(state["python"])
+    if "numpy" in state:
+        np.random.set_state(state["numpy"])
+    if "torch" in state:
+        torch.set_rng_state(state["torch"].cpu())
+    if "cuda" in state and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all([t.cpu() for t in state["cuda"]])
 
 
 def _build_adamw_optimizer(model: VEDHModel, config: VEDHConfig) -> torch.optim.AdamW:
@@ -86,7 +126,7 @@ def evaluate_language_loss(
     pad_id: int,
     use_amp: bool,
 ) -> float:
-    """Compute average cross-entropy validation loss over the validation loader."""
+    """Compute average cross-entropy validation loss over a DataLoader."""
     was_training = model.training
     model.eval()
     total_loss = 0.0
@@ -127,12 +167,17 @@ def save_checkpoint(
     decision_trained: bool = False,
     language_steps: Optional[int] = None,
     tokens_processed: int = 0,
+    epoch: int = 1,
+    batch_in_epoch: int = 0,
     tokenizer_path: Optional[str] = None,
+    save_rng: bool = True,
     extra: Optional[Dict[str, Any]] = None,
 ) -> Path:
-    """Save full training state and architecture metadata to a PyTorch checkpoint."""
+    """Atomically save full training state (never overwrites an existing checkpoint on failure)."""
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    check_disk_space(out_path.parent, min_free_mb=64.0)
+
     payload: Dict[str, Any] = {
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict() if optimizer is not None else None,
@@ -142,13 +187,26 @@ def save_checkpoint(
         "step": step,
         "language_steps": language_steps if language_steps is not None else (step if language_trained else 0),
         "tokens_processed": tokens_processed,
+        "epoch": epoch,
+        "batch_in_epoch": batch_in_epoch,
         "best_val_loss": best_val_loss,
         "language_trained": language_trained,
         "decision_trained": decision_trained,
         "tokenizer_path": tokenizer_path,
+        "rng_state": _capture_rng_state() if save_rng else None,
         "extra": extra or {},
     }
-    torch.save(payload, out_path)
+
+    tmp_path = out_path.with_name(f"{out_path.name}.tmp")
+    try:
+        torch.save(payload, tmp_path)
+        if not tmp_path.exists() or tmp_path.stat().st_size == 0:
+            raise OSError(f"Temporary checkpoint {tmp_path} was empty.")
+        os.replace(tmp_path, out_path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
     return out_path
 
 
@@ -156,7 +214,7 @@ def load_checkpoint(
     path: str | Path,
     device: str | torch.device = "cpu",
 ) -> tuple[VEDHModel, VEDHConfig, Dict[str, Any]]:
-    """Load VEDHModel and checkpoint metadata from disk (Phase 1 & Phase 2 compatible)."""
+    """Load VEDHModel and checkpoint metadata from disk (Phase 1, 2, & 3 compatible)."""
     ckpt_path = Path(path)
     if not ckpt_path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
@@ -189,7 +247,9 @@ def export_training_metrics(
 
     fieldnames = [
         "step",
+        "epoch",
         "tokens_processed",
+        "unique_dataset_tokens",
         "train_loss",
         "train_perplexity",
         "val_loss",
@@ -214,6 +274,8 @@ class LanguageTrainingResult:
     """Summary metrics produced by a language training run."""
 
     steps_completed: int
+    epochs_completed: int
+    unique_dataset_tokens: int
     tokens_processed: int
     tokens_per_sec: float
     parameter_count: int
@@ -225,6 +287,7 @@ class LanguageTrainingResult:
     final_val_loss: float
     final_perplexity: float
     peak_gpu_memory_mb: float
+    overflow_skips: int
     checkpoint_path: str
     best_checkpoint_path: str
     metrics_json_path: str
@@ -234,6 +297,7 @@ class LanguageTrainingResult:
     stopped_reason: str = "completed"
     early_stopped: bool = False
     interrupted: bool = False
+    generated_samples: List[Dict[str, Any]] = field(default_factory=list)
     history: List[Dict[str, Any]] = field(default_factory=list)
 
 
@@ -257,7 +321,7 @@ def _estimate_eta_seconds(
 ) -> Optional[float]:
     etas: List[float] = []
     steps_done = completed_steps - start_step
-    if steps_done > 0 and max_steps > completed_steps:
+    if max_tokens is None and steps_done > 0 and max_steps > completed_steps:
         sec_per_step = elapsed_sec / steps_done
         etas.append((max_steps - completed_steps) * sec_per_step)
     toks_done = tokens_processed - start_tokens
@@ -267,6 +331,23 @@ def _estimate_eta_seconds(
     if max_duration_seconds is not None:
         etas.append(max(0.0, max_duration_seconds - elapsed_sec))
     return round(min(etas), 2) if etas else 0.0
+
+
+def _make_epoch_loader(
+    dataset: Any,
+    batch_size: int,
+    seed: int,
+    epoch: int,
+) -> DataLoader:
+    gen = torch.Generator()
+    gen.manual_seed(seed + epoch)
+    return DataLoader(
+        dataset,
+        batch_size=min(batch_size, len(dataset)),
+        shuffle=True,
+        drop_last=False,
+        generator=gen,
+    )
 
 
 def train_language_model(
@@ -280,14 +361,19 @@ def train_language_model(
     output_checkpoint: Optional[str | Path] = None,
     show_dashboard: bool = False,
     interrupt_after_step: Optional[int] = None,
+    sample_prompt: str = "VEDH-7.5M",
 ) -> LanguageTrainingResult:
-    """Run local next-token language model training with budgets, early stopping, and exports."""
+    """Run reliable local next-token language training with full state restoration."""
     set_seed(config.seed)
     tokenizer = ByteLevelBPETokenizer.load(tokenizer_path)
 
-    if tokenizer.vocab_size != config.model.vocab_size:
+    if resume_from is not None:
+        verify_tokenizer_checkpoint_compatibility(tokenizer, resume_from)
+    elif tokenizer.vocab_size != config.model.vocab_size:
         config.model.vocab_size = tokenizer.vocab_size
         config.tokenizer.vocab_size = tokenizer.vocab_size
+
+    check_disk_space(config.training.checkpoint_dir, min_free_mb=128.0)
 
     hardware = detect_hardware()
     device_str, use_amp, effective_batch = resolve_device_and_precision(config, hardware)
@@ -300,13 +386,8 @@ def train_language_model(
         val_split=config.training.val_split,
         seed=config.seed,
     )
+    unique_dataset_tokens = int(ds_stats.get("unique_train_tokens", 0))
 
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=min(effective_batch, len(train_ds)),
-        shuffle=True,
-        drop_last=False,
-    )
     val_loader = DataLoader(
         val_ds,
         batch_size=min(effective_batch, len(val_ds)),
@@ -317,13 +398,21 @@ def train_language_model(
     model = VEDHModel(config.model, config.decision).to(device)
     optimizer = _build_adamw_optimizer(model, config)
 
-    max_steps = max_steps_override if max_steps_override is not None else config.training.max_steps
     max_tokens = max_tokens_override if max_tokens_override is not None else config.training.max_tokens
     max_duration = (
         max_duration_override
         if max_duration_override is not None
         else config.training.max_duration_seconds
     )
+
+    grad_accum = config.training.gradient_accumulation_steps
+    approx_tokens_per_step = max(1, effective_batch * config.model.context_length * grad_accum)
+    max_steps = max_steps_override if max_steps_override is not None else config.training.max_steps
+    if max_tokens is not None and max_steps_override is None:
+        # Ensure step cap never terminates training before requested token budget
+        required_steps = math.ceil(max_tokens / approx_tokens_per_step) + 100
+        if max_steps < required_steps:
+            max_steps = required_steps
 
     min_ratio = config.training.min_learning_rate / max(1e-12, config.training.learning_rate)
     scheduler = torch.optim.lr_scheduler.LambdaLR(
@@ -336,6 +425,8 @@ def train_language_model(
 
     start_step = 0
     tokens_processed = 0
+    epoch = 1
+    batch_in_epoch = 0
     best_val_loss = float("inf")
     decision_trained_flag = False
 
@@ -350,8 +441,11 @@ def train_language_model(
             scaler.load_state_dict(payload["scaler_state_dict"])
         start_step = int(payload.get("language_steps", payload.get("step", 0)))
         tokens_processed = int(payload.get("tokens_processed", 0))
+        epoch = int(payload.get("epoch", 1))
+        batch_in_epoch = int(payload.get("batch_in_epoch", 0))
         best_val_loss = float(payload.get("best_val_loss", float("inf")))
         decision_trained_flag = bool(payload.get("decision_trained", False))
+        _restore_rng_state(payload.get("rng_state"))
         if max_steps <= start_step:
             raise ValueError(
                 f"max_steps ({max_steps}) must be greater than resumed checkpoint step ({start_step})."
@@ -373,18 +467,32 @@ def train_language_model(
     log_file = log_dir / "language_training.jsonl"
 
     dashboard = TerminalTrainingDashboard() if show_dashboard else None
-    grad_accum = config.training.gradient_accumulation_steps
+    train_loader = _make_epoch_loader(train_ds, effective_batch, config.seed, epoch)
     train_iter = iter(train_loader)
+    for _ in range(batch_in_epoch):
+        try:
+            next(train_iter)
+        except StopIteration:
+            epoch += 1
+            batch_in_epoch = 0
+            train_loader = _make_epoch_loader(train_ds, effective_batch, config.seed, epoch)
+            train_iter = iter(train_loader)
+            break
+
     initial_train_loss: Optional[float] = None
     last_train_loss = float("nan")
     last_val_loss: Optional[float] = None
     history: List[Dict[str, Any]] = []
+    generated_samples: List[Dict[str, Any]] = []
+    latest_sample_text = ""
     no_improve_evals = 0
+    overflow_skips = 0
     early_stopped = False
     interrupted = False
     stopped_reason = "max_steps_reached"
     completed_step = start_step
     param_count = model.count_parameters(trainable_only=True)
+    dataset_label = Path(dataset_path).parent.name if Path(dataset_path).name == "manifest.json" else Path(dataset_path).name
 
     interrupt_requested = False
     previous_sigint = signal.getsignal(signal.SIGINT)
@@ -396,7 +504,6 @@ def train_language_model(
     try:
         signal.signal(signal.SIGINT, _sigint_handler)
     except ValueError:
-        # Running inside a non-main thread (e.g., certain test runners)
         pass
 
     t0 = time.perf_counter()
@@ -412,14 +519,19 @@ def train_language_model(
             optimizer.zero_grad(set_to_none=True)
             accum_loss = 0.0
             step_tokens = 0
+            non_finite_microbatch = False
 
             for _ in range(grad_accum):
                 try:
                     input_ids, targets, attention_mask = next(train_iter)
                 except StopIteration:
+                    epoch += 1
+                    batch_in_epoch = 0
+                    train_loader = _make_epoch_loader(train_ds, effective_batch, config.seed, epoch)
                     train_iter = iter(train_loader)
                     input_ids, targets, attention_mask = next(train_iter)
 
+                batch_in_epoch += 1
                 input_ids = input_ids.to(device)
                 targets = targets.to(device)
                 attention_mask = attention_mask.to(device)
@@ -434,19 +546,38 @@ def train_language_model(
                     )
                 assert loss is not None
                 if not torch.isfinite(loss):
-                    raise FloatingPointError(f"Non-finite training loss encountered at step {step + 1}.")
+                    non_finite_microbatch = True
+                    break
 
                 scaled_loss = loss / grad_accum
                 scaler.scale(scaled_loss).backward()
                 accum_loss += float(loss.item()) / grad_accum
 
+            if non_finite_microbatch:
+                optimizer.zero_grad(set_to_none=True)
+                overflow_skips += 1
+                if overflow_skips >= 5:
+                    raise FloatingPointError(
+                        f"Repeated non-finite loss ({overflow_skips} skips) at step {step + 1}."
+                    )
+                continue
+
             if config.training.grad_clip > 0.0:
                 scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), config.training.grad_clip)
+                grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), config.training.grad_clip)
+                if not torch.isfinite(grad_norm):
+                    optimizer.zero_grad(set_to_none=True)
+                    scaler.update()
+                    overflow_skips += 1
+                    continue
 
+            prev_scale = scaler.get_scale() if use_amp else 1.0
             scaler.step(optimizer)
             scaler.update()
-            scheduler.step()
+            if use_amp and scaler.get_scale() < prev_scale:
+                overflow_skips += 1
+            else:
+                scheduler.step()
 
             completed_step = step + 1
             tokens_processed += step_tokens
@@ -462,10 +593,30 @@ def train_language_model(
             should_eval = (
                 completed_step % config.training.eval_interval == 0
                 or completed_step == max_steps
+                or (max_tokens is not None and tokens_processed >= max_tokens)
             )
             if should_eval:
                 last_val_loss = evaluate_language_loss(
                     model, val_loader, device, tokenizer.pad_id, use_amp
+                )
+                gen = generate_text(
+                    model=model,
+                    tokenizer=tokenizer,
+                    prompt=sample_prompt,
+                    max_new_tokens=24,
+                    temperature=0.8,
+                    top_k=40,
+                    top_p=0.9,
+                    device=device,
+                )
+                latest_sample_text = gen.full_text
+                generated_samples.append(
+                    {
+                        "step": completed_step,
+                        "tokens_processed": tokens_processed,
+                        "prompt": sample_prompt,
+                        "sample": gen.full_text,
+                    }
                 )
                 if last_val_loss < (best_val_loss - config.training.early_stopping_min_delta):
                     best_val_loss = last_val_loss
@@ -483,6 +634,8 @@ def train_language_model(
                         decision_trained=decision_trained_flag,
                         language_steps=completed_step,
                         tokens_processed=tokens_processed,
+                        epoch=epoch,
+                        batch_in_epoch=batch_in_epoch,
                         tokenizer_path=str(tokenizer_path),
                     )
                 else:
@@ -503,7 +656,9 @@ def train_language_model(
                 val_ppl = compute_perplexity(last_val_loss) if last_val_loss is not None else None
                 row = {
                     "step": completed_step,
+                    "epoch": epoch,
                     "tokens_processed": tokens_processed,
+                    "unique_dataset_tokens": unique_dataset_tokens,
                     "train_loss": round(last_train_loss, 6),
                     "train_perplexity": round(compute_perplexity(last_train_loss), 4),
                     "val_loss": round(last_val_loss, 6) if last_val_loss is not None else None,
@@ -519,13 +674,20 @@ def train_language_model(
                     lf.write(json.dumps(row) + "\n")
 
                 if dashboard is not None:
-                    progress = round((completed_step / max(1, max_steps)) * 100.0, 1)
+                    if max_tokens is not None:
+                        progress = round(min(100.0, (tokens_processed / max(1, max_tokens)) * 100.0), 1)
+                    else:
+                        progress = round((completed_step / max(1, max_steps)) * 100.0, 1)
                     snap = DashboardSnapshot(
                         model_name=config.model_name,
+                        model_version=config.version,
+                        dataset_name=dataset_label,
+                        unique_dataset_tokens=unique_dataset_tokens,
                         parameter_count=param_count,
                         device=device_str,
                         current_step=completed_step,
                         max_steps=max_steps,
+                        epoch=epoch,
                         progress_pct=progress,
                         tokens_processed=tokens_processed,
                         max_tokens=max_tokens,
@@ -547,6 +709,8 @@ def train_language_model(
                             elapsed_sec,
                             max_duration,
                         ),
+                        latest_checkpoint=str(best_ckpt_path if best_ckpt_path.exists() else final_ckpt_path),
+                        sample_text=latest_sample_text,
                         status="running",
                     )
                     dashboard.update(snap)
@@ -565,6 +729,8 @@ def train_language_model(
                     decision_trained=decision_trained_flag,
                     language_steps=completed_step,
                     tokens_processed=tokens_processed,
+                    epoch=epoch,
+                    batch_in_epoch=batch_in_epoch,
                     tokenizer_path=str(tokenizer_path),
                 )
 
@@ -624,6 +790,8 @@ def train_language_model(
             decision_trained=decision_trained_flag,
             language_steps=completed_step,
             tokens_processed=tokens_processed,
+            epoch=epoch,
+            batch_in_epoch=batch_in_epoch,
             tokenizer_path=str(tokenizer_path),
         )
 
@@ -640,6 +808,8 @@ def train_language_model(
         decision_trained=decision_trained_flag,
         language_steps=completed_step,
         tokens_processed=tokens_processed,
+        epoch=epoch,
+        batch_in_epoch=batch_in_epoch,
         tokenizer_path=str(tokenizer_path),
         extra={"stopped_reason": stopped_reason, "interrupted": interrupted},
     )
@@ -648,14 +818,23 @@ def train_language_model(
     avg_tok_per_sec = round((tokens_processed - start_tokens) / total_elapsed, 2)
     gpu_alloc_mb, peak_mem_mb = _gpu_memory_stats(device)
     final_ppl = round(compute_perplexity(final_val_loss), 4)
+    progress_final = (
+        round(min(100.0, (tokens_processed / max(1, max_tokens)) * 100.0), 1)
+        if max_tokens is not None
+        else round((completed_step / max(1, max_steps)) * 100.0, 1)
+    )
 
     final_snapshot = DashboardSnapshot(
         model_name=config.model_name,
+        model_version=config.version,
+        dataset_name=dataset_label,
+        unique_dataset_tokens=unique_dataset_tokens,
         parameter_count=param_count,
         device=device_str,
         current_step=completed_step,
         max_steps=max_steps,
-        progress_pct=round((completed_step / max(1, max_steps)) * 100.0, 1),
+        epoch=epoch,
+        progress_pct=progress_final,
         tokens_processed=tokens_processed,
         max_tokens=max_tokens,
         train_loss=last_train_loss if math.isfinite(last_train_loss) else final_val_loss,
@@ -667,6 +846,8 @@ def train_language_model(
         gpu_peak_memory_mb=peak_mem_mb,
         elapsed_seconds=round(total_elapsed, 3),
         eta_seconds=0.0,
+        latest_checkpoint=str(final_ckpt_path),
+        sample_text=latest_sample_text,
         status=stopped_reason,
     )
     if dashboard is not None:
@@ -680,12 +861,16 @@ def train_language_model(
             "stopped_reason": stopped_reason,
             "early_stopped": early_stopped,
             "interrupted": interrupted,
+            "overflow_skips": overflow_skips,
+            "generated_samples": generated_samples,
             "dataset_stats": ds_stats,
         },
     )
 
     return LanguageTrainingResult(
         steps_completed=completed_step,
+        epochs_completed=epoch,
+        unique_dataset_tokens=unique_dataset_tokens,
         tokens_processed=tokens_processed,
         tokens_per_sec=avg_tok_per_sec,
         parameter_count=param_count,
@@ -701,6 +886,7 @@ def train_language_model(
         final_val_loss=round(final_val_loss, 6),
         final_perplexity=final_ppl,
         peak_gpu_memory_mb=peak_mem_mb,
+        overflow_skips=overflow_skips,
         checkpoint_path=str(final_ckpt_path),
         best_checkpoint_path=str(best_ckpt_path),
         metrics_json_path=str(metrics_json_path),
@@ -710,5 +896,6 @@ def train_language_model(
         stopped_reason=stopped_reason,
         early_stopped=early_stopped,
         interrupted=interrupted,
+        generated_samples=generated_samples,
         history=history,
     )

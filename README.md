@@ -1,17 +1,17 @@
 # VEDH-AI
 
-**Version:** `0.2.0` | **Default Model:** `VEDH-7.5M` (`7,547,911` trainable parameters) | **License:** Apache License 2.0  
+**Version:** `0.3.0` | **Default Model:** `VEDH-7.5M` (`7,547,911` trainable parameters) | **License:** Apache License 2.0  
 **Repository:** https://github.com/vedhavyasdavuluri0807/VEDH-AI
 
 ## 1. Project Introduction
 
 VEDH-AI is an open-source, offline artificial intelligence research project built from scratch in Python and PyTorch. All components run locally without pretrained models, pretrained tokenizers, or external AI APIs:
 
-- **Dataset Preparation Engine (`training/prepare_dataset.py`):** Loads `.txt`, `.jsonl`, `.csv`, and `.md` corpora, normalizes Unicode, removes duplicates/low-quality documents, tracks provenance & licenses, verifies SHA-256 integrity, and writes leak-free `train` / `val` / `test` splits.
-- **Custom Byte-Level BPE Tokenizer (`vedh/tokenizer.py`):** Trained strictly on local training partitions with lossless UTF-8 round-trip support and subword benchmarking.
+- **Dataset Manager & Streaming Preparation (`training/dataset_manager.py`, `training/prepare_dataset.py`, `training/binary_dataset.py`):** Configurable dataset source registry (`configs/dataset_sources.json`), approval-gated resumable downloads, offline imports, streaming `.txt`/`.jsonl`/`.csv`/`.md`/`.xml.bz2` processing, deduplication, SHA-256 verification, and zero-copy NumPy memory-mapped binary token storage (`.bin`).
+- **Custom Byte-Level BPE Tokenizer (`vedh/tokenizer.py`):** Trained strictly on local training partitions with incremental merge-index acceleration, lossless UTF-8 round-trips, and checkpoint vocabulary compatibility verification.
 - **Decoder-Only Transformer (`VEDH-7.5M`):** Built from scratch in PyTorch with random initialization (`7,547,911` parameters at `vocab_size=4096`).
-- **Enhanced Training Engine & Terminal Dashboard (`training/train_language.py`, `training/dashboard.py`):** Supports step, token, and duration budgets, early stopping, graceful interruption/recovery, CUDA mixed precision, tokens/sec & GPU memory monitoring, and CSV/JSON exports.
-- **Decision Head & Controlled Simulation (`vedh/decision.py`, `vedh/environment.py`, `vedh/memory.py`):** Evaluates `frozen`, `joint`, and `reduced_lr` backbone strategies in an isolated in-memory environment with SQLite episodic logging.
+- **Reliable Training Engine & Extended Dashboard (`training/train_language.py`, `training/dashboard.py`):** Atomic checkpoint saving, disk space checks, RNG + dataset-position restoration, overflow/NaN guards, token/duration budgets, early stopping, sustained tokens/sec, GPU memory tracking, CSV/JSON exports, and periodic text samples.
+- **Language Evaluation & Decision Intelligence (`training/language_eval.py`, `vedh/decision.py`, `vedh/environment.py`, `vedh/memory.py`):** Fixed prompt suite (sentence completion, grammar, story, factual), diversity/repetition metrics, val/test perplexity, and 12 isolated held-out decision scenarios with SQLite episodic logging.
 
 ## 2. Architecture Diagram
 
@@ -58,17 +58,21 @@ python -m venv .venv
 | Smoke Test | `configs/smoke_test.json` | 512 | 64 | 2 | 4 | 64 | 140,551 |
 | Lightweight | `configs/lightweight.json` | 2,048 | 128 | 4 | 4 | 256 | 1,101,319 |
 | Default (`VEDH-7.5M`) | `configs/default.json` | 4,096 | 256 | 8 | 8 | 512 | 7,547,911 |
+| Pilot / Small / Medium / Research | `configs/pilot\|small\|medium\|research.json` | 4,096 | 256 | 8 | 8 | 512 | 7,547,911 (1M / 10M / 50M / 150M token budgets) |
 
 ## 5. CLI Commands
 
 | Command | Description |
 | --- | --- |
 | `python main.py info` | Inspect hardware, PyTorch/CUDA, and exact parameter count. |
-| `python main.py prepare-dataset` | Clean, deduplicate, split (`train`/`val`/`test`), and hash local `.txt`/`.jsonl`/`.csv`/`.md` corpora. |
+| `python main.py list-sources` / `plan-dataset` | Inspect registered dataset sources, licenses, sizes, and free disk space. |
+| `python main.py acquire-dataset` / `storage-report` | Import offline data or download approved sources (`--approve`) and audit cache usage. |
+| `python main.py prepare-dataset` / `write-binary` | Clean, deduplicate, split (`--streaming`), and write memory-mapped `.bin` token files (`--binary`). |
 | `python main.py verify-dataset` | Verify prepared `manifest.json` SHA-256 checksums and zero split overlap. |
 | `python main.py train-tokenizer` | Train BPE tokenizer strictly on the training partition. |
 | `python main.py benchmark-tokenizer` | Benchmark vocabulary sizes (`1024`, `2048`, `4096`) on held-out validation text. |
 | `python main.py train-language` | Train `VEDH-7.5M` with `--max-steps`, `--max-tokens`, `--max-duration`, `--resume`, and `--dashboard`. |
+| `python main.py eval-language` | Run reproducible prompt suite, repetition/diversity, and val/test perplexity evaluation. |
 | `python main.py train-decision` | Train decision head with `--backbone-mode frozen\|joint\|reduced_lr`. |
 | `python main.py compare-decision` | Compare `frozen`, `joint`, and `reduced_lr` on accuracy, simulation, and language val loss. |
 | `python main.py benchmark-hardware` | Benchmark VRAM, throughput, and stability across batch sizes and context lengths. |

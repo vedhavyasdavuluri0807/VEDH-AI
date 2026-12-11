@@ -10,12 +10,13 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import torch
 from torch.utils.data import Dataset
 
+from training.binary_dataset import MemoryMappedTokenDataset
 from training.prepare_dataset import load_raw_documents, normalize_text
 from vedh.tokenizer import ByteLevelBPETokenizer
 
 
 def load_documents_from_path(path: str | Path) -> List[str]:
-    """Load and validate text documents from local .txt, .jsonl, .csv, or .md inputs."""
+    """Load and validate text documents from local .txt, .jsonl, .csv, .md, or .bz2 inputs."""
     raw_docs, _ = load_raw_documents(path)
     documents = [normalize_text(doc.text) for doc in raw_docs]
     documents = [doc for doc in documents if doc]
@@ -73,7 +74,6 @@ class LanguageModelingDataset(Dataset[Tuple[torch.Tensor, torch.Tensor, torch.Te
         self.pad_id = tokenizer.pad_id
         self.samples: List[Tuple[List[int], List[int], List[int]]] = []
 
-        # Concatenate tokens per split with BOS/EOS boundaries, never mixing train and val docs.
         stream: List[int] = []
         for doc in documents:
             doc_ids = tokenizer.encode(doc, add_bos=True, add_eos=True)
@@ -83,6 +83,7 @@ class LanguageModelingDataset(Dataset[Tuple[torch.Tensor, torch.Tensor, torch.Te
         if len(stream) < 2:
             raise ValueError("Tokenized document stream is too short to form training pairs.")
 
+        self.unique_tokens = len(stream)
         seq_len = context_length
         stride = max(1, seq_len // 2)
         if len(stream) <= seq_len + 1:
@@ -131,11 +132,41 @@ def build_language_datasets(
     context_length: int,
     val_split: float = 0.1,
     seed: int = 42,
-) -> Tuple[LanguageModelingDataset, LanguageModelingDataset, Dict[str, int]]:
-    """Load documents (or prepared manifest.json), split at document level, and build datasets."""
+    prefer_binary: bool = True,
+) -> Tuple[Dataset, Dataset, Dict[str, int]]:
+    """Load documents, manifest.json, or memory-mapped binary splits with zero leakage."""
     target = Path(dataset_path)
     if target.is_file() and target.name == "manifest.json":
         manifest = json.loads(target.read_text(encoding="utf-8"))
+        bin_splits = manifest.get("binary_splits", {})
+        if (
+            prefer_binary
+            and "train" in bin_splits
+            and "val" in bin_splits
+            and Path(bin_splits["train"]["bin_path"]).exists()
+            and Path(bin_splits["val"]["bin_path"]).exists()
+        ):
+            train_ds = MemoryMappedTokenDataset(
+                bin_splits["train"]["bin_path"],
+                context_length=context_length,
+                pad_id=tokenizer.pad_id,
+            )
+            val_ds = MemoryMappedTokenDataset(
+                bin_splits["val"]["bin_path"],
+                context_length=context_length,
+                pad_id=tokenizer.pad_id,
+            )
+            stats = {
+                "total_documents": int(manifest["statistics"]["retained_documents"]),
+                "train_documents": int(manifest["splits"]["train"]["documents"]),
+                "val_documents": int(manifest["splits"]["val"]["documents"]),
+                "train_sequences": len(train_ds),
+                "val_sequences": len(val_ds),
+                "unique_train_tokens": train_ds.unique_tokens,
+                "unique_val_tokens": val_ds.unique_tokens,
+            }
+            return train_ds, val_ds, stats
+
         train_docs = load_documents_from_path(manifest["splits"]["train"]["path"])
         val_docs = load_documents_from_path(manifest["splits"]["val"]["path"])
         total_docs = len(train_docs) + len(val_docs)
@@ -152,5 +183,7 @@ def build_language_datasets(
         "val_documents": len(val_docs),
         "train_sequences": len(train_ds),
         "val_sequences": len(val_ds),
+        "unique_train_tokens": train_ds.unique_tokens,
+        "unique_val_tokens": val_ds.unique_tokens,
     }
     return train_ds, val_ds, stats

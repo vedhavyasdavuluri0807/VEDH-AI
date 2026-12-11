@@ -12,6 +12,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from training.dataset import build_language_datasets
+from training.language_eval import evaluate_language_suite
 from training.train_decision import (
     build_synthetic_decision_examples,
     evaluate_decision_examples,
@@ -201,6 +202,13 @@ def evaluate_all(
             "perplexity": round(compute_perplexity(val_loss), 4),
             "val_sequences": ds_stats["val_sequences"],
         }
+        report["language_suite"] = evaluate_language_suite(
+            model=model,
+            tokenizer=tokenizer,
+            config=loaded_cfg,
+            dataset_path=dataset_path,
+            device=device,
+        )
 
     held_out_examples = build_synthetic_decision_examples(
         HELD_OUT_SCENARIOS,

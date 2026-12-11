@@ -127,8 +127,9 @@ class ByteLevelBPETokenizer:
         texts: Iterable[str],
         vocab_size: Optional[int] = None,
         min_frequency: Optional[int] = None,
+        max_documents: Optional[int] = None,
     ) -> Dict[str, int]:
-        """Train BPE merge rules deterministically from an iterable of text documents."""
+        """Train BPE merge rules deterministically with incremental pair-index updates."""
         target_vocab_size = vocab_size if vocab_size is not None else self.config.vocab_size
         min_freq = min_frequency if min_frequency is not None else self.config.min_frequency
 
@@ -152,25 +153,39 @@ class ByteLevelBPETokenizer:
             for match in PRETOKEN_PATTERN.findall(text):
                 encoded_bytes = "".join(self.byte_encoder[b] for b in match.encode("utf-8"))
                 raw_word_counts[encoded_bytes] += 1
+            if max_documents is not None and doc_count >= max_documents:
+                break
 
         if doc_count == 0 or not raw_word_counts:
             raise ValueError("Cannot train tokenizer on empty corpus.")
 
-        word_freqs: Dict[Tuple[str, ...], int] = {
-            tuple(word): freq for word, freq in sorted(raw_word_counts.items())
-        }
+        words: List[Tuple[str, ...]] = []
+        freqs: List[int] = []
+        for word_str, freq in sorted(raw_word_counts.items()):
+            words.append(tuple(word_str))
+            freqs.append(freq)
+
+        pair_counts: Counter[Tuple[str, str]] = Counter()
+        pair_to_words: Dict[Tuple[str, str], set[int]] = {}
+        for wid, (word, freq) in enumerate(zip(words, freqs)):
+            for i in range(len(word) - 1):
+                pair = (word[i], word[i + 1])
+                pair_counts[pair] += freq
+                if pair not in pair_to_words:
+                    pair_to_words[pair] = set()
+                pair_to_words[pair].add(wid)
 
         while len(self.token_to_id) < target_vocab_size:
-            pairs = _get_pair_stats(word_freqs)
-            if not pairs:
-                break
+            best_pair: Optional[Tuple[str, str]] = None
+            best_freq = 0
+            for pair, cnt in pair_counts.items():
+                if cnt <= 0:
+                    continue
+                if cnt > best_freq or (cnt == best_freq and best_pair is not None and pair < best_pair):
+                    best_freq = cnt
+                    best_pair = pair
 
-            # Deterministic tie-breaking: highest frequency, then lexicographical pair order.
-            best_pair, best_freq = min(
-                pairs.items(),
-                key=lambda item: (-item[1], item[0][0], item[0][1]),
-            )
-            if best_freq < min_freq:
+            if best_pair is None or best_freq < min_freq:
                 break
 
             merged_token = best_pair[0] + best_pair[1]
@@ -182,14 +197,30 @@ class ByteLevelBPETokenizer:
                 self.token_to_id[merged_token] = idx
                 self.id_to_token[idx] = merged_token
 
-            updated_freqs: Dict[Tuple[str, ...], int] = {}
-            for word, freq in word_freqs.items():
-                if best_pair[0] in word and best_pair[1] in word:
-                    new_word = _merge_word(word, best_pair, merged_token)
-                    updated_freqs[new_word] = updated_freqs.get(new_word, 0) + freq
-                else:
-                    updated_freqs[word] = updated_freqs.get(word, 0) + freq
-            word_freqs = updated_freqs
+            affected_wids = list(pair_to_words.pop(best_pair, ()))
+            pair_counts.pop(best_pair, None)
+
+            for wid in affected_wids:
+                old_word = words[wid]
+                freq = freqs[wid]
+                for i in range(len(old_word) - 1):
+                    old_pair = (old_word[i], old_word[i + 1])
+                    if old_pair != best_pair:
+                        pair_counts[old_pair] -= freq
+                        if pair_counts[old_pair] <= 0:
+                            pair_counts.pop(old_pair, None)
+                        wset = pair_to_words.get(old_pair)
+                        if wset is not None:
+                            wset.discard(wid)
+
+                new_word = _merge_word(old_word, best_pair, merged_token)
+                words[wid] = new_word
+                for i in range(len(new_word) - 1):
+                    new_pair = (new_word[i], new_word[i + 1])
+                    pair_counts[new_pair] += freq
+                    if new_pair not in pair_to_words:
+                        pair_to_words[new_pair] = set()
+                    pair_to_words[new_pair].add(wid)
 
         self.config.vocab_size = len(self.token_to_id)
         self.trained = True

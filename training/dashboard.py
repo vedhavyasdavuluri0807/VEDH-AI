@@ -1,4 +1,4 @@
-"""Lightweight terminal training dashboard reading real measured metrics."""
+"""Extended lightweight terminal training dashboard reading real measured metrics."""
 
 from __future__ import annotations
 
@@ -31,6 +31,12 @@ class DashboardSnapshot:
     elapsed_seconds: float
     eta_seconds: Optional[float]
     status: str = "running"
+    model_version: str = "0.3.0"
+    dataset_name: str = "local"
+    unique_dataset_tokens: int = 0
+    epoch: int = 1
+    latest_checkpoint: str = ""
+    sample_text: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -51,27 +57,38 @@ def _format_duration(seconds: Optional[float]) -> str:
 
 def format_dashboard(snap: DashboardSnapshot) -> str:
     """Format a compact ASCII progress table from real training metrics."""
-    bar_width = 24
+    bar_width = 22
     filled = int(round((max(0.0, min(100.0, snap.progress_pct)) / 100.0) * bar_width))
     bar = "#" * filled + "-" * (bar_width - filled)
     val_str = f"{snap.val_loss:.4f}" if snap.val_loss is not None else "pending"
     ppl_str = f"{snap.perplexity:.2f}" if snap.perplexity is not None else "pending"
-    tok_budget = f"{snap.tokens_processed:,}/{snap.max_tokens:,}" if snap.max_tokens else f"{snap.tokens_processed:,}"
+    tok_budget = (
+        f"{snap.tokens_processed:,}/{snap.max_tokens:,}"
+        if snap.max_tokens
+        else f"{snap.tokens_processed:,}"
+    )
+    sample_preview = (snap.sample_text.replace("\n", " ")[:48] + "...") if len(snap.sample_text) > 48 else snap.sample_text.replace("\n", " ")
+    ckpt_name = Path(snap.latest_checkpoint).name if snap.latest_checkpoint else "none"
 
+    width = 72
     lines = [
-        "+" + "-" * 64 + "+",
-        f"| VEDH-AI Training Dashboard [{snap.status.upper():^12}]".ljust(65) + "|",
-        "+" + "-" * 64 + "+",
-        f"| Model          : {snap.model_name} ({snap.parameter_count:,} params)".ljust(65) + "|",
-        f"| Device         : {snap.device}".ljust(65) + "|",
-        f"| Step           : {snap.current_step}/{snap.max_steps} [{bar}] {snap.progress_pct:5.1f}%".ljust(65) + "|",
-        f"| Tokens         : {tok_budget} ({snap.tokens_per_sec:,.1f} tok/s)".ljust(65) + "|",
-        f"| Train / Val    : loss={snap.train_loss:.4f} | val={val_str} | ppl={ppl_str}".ljust(65) + "|",
-        f"| Learning Rate  : {snap.learning_rate:.6g}".ljust(65) + "|",
-        f"| GPU Memory     : {snap.gpu_memory_mb:.1f} MB (peak {snap.gpu_peak_memory_mb:.1f} MB)".ljust(65) + "|",
-        f"| Elapsed / ETA  : {_format_duration(snap.elapsed_seconds)} / {_format_duration(snap.eta_seconds)}".ljust(65) + "|",
-        "+" + "-" * 64 + "+",
+        "+" + "-" * width + "+",
+        f"| VEDH-AI Training Dashboard [{snap.status.upper():^18}]".ljust(width + 1) + "|",
+        "+" + "-" * width + "+",
+        f"| Model          : {snap.model_name} v{snap.model_version} ({snap.parameter_count:,} params)".ljust(width + 1) + "|",
+        f"| Dataset        : {snap.dataset_name} ({snap.unique_dataset_tokens:,} unique tok)".ljust(width + 1) + "|",
+        f"| Device / Ep    : {snap.device} | epoch {snap.epoch} | step {snap.current_step}/{snap.max_steps}".ljust(width + 1) + "|",
+        f"| Progress       : [{bar}] {snap.progress_pct:5.1f}%".ljust(width + 1) + "|",
+        f"| Processed Tok  : {tok_budget} ({snap.tokens_per_sec:,.1f} tok/s sustained)".ljust(width + 1) + "|",
+        f"| Loss / PPL     : train={snap.train_loss:.4f} | val={val_str} | ppl={ppl_str}".ljust(width + 1) + "|",
+        f"| Learning Rate  : {snap.learning_rate:.6g}".ljust(width + 1) + "|",
+        f"| GPU Memory     : {snap.gpu_memory_mb:.1f} MB (peak {snap.gpu_peak_memory_mb:.1f} MB)".ljust(width + 1) + "|",
+        f"| Elapsed / ETA  : {_format_duration(snap.elapsed_seconds)} / {_format_duration(snap.eta_seconds)}".ljust(width + 1) + "|",
+        f"| Checkpoint     : {ckpt_name}".ljust(width + 1) + "|",
     ]
+    if sample_preview:
+        lines.append(f"| Sample         : {sample_preview}".ljust(width + 1) + "|")
+    lines.append("+" + "-" * width + "+")
     return "\n".join(lines)
 
 
@@ -100,4 +117,3 @@ def load_and_render_dashboard(metrics_json_path: str | Path) -> str:
         raise ValueError(f"No 'latest_snapshot' found in {path}.")
     snap = DashboardSnapshot(**latest)
     return format_dashboard(snap)
-

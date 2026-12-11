@@ -14,6 +14,13 @@
 - Train-split-only tokenizer benchmarking (`1024`, `2048`, `4096`) and RTX 3050 6 GB hardware readiness benchmarks.
 - Expanded isolated decision scenarios (`12` train / `6` held-out) and empirical comparison of `frozen`, `joint`, and `reduced_lr` backbone modes.
 
-## Planned Future Phases (Pending Review)
-- **Phase 3 — Full-Scale Offline Pretraining:** Pretrain `VEDH-7.5M` on a curated, permissively licensed multi-million-token local corpus once approved.
-- **Phase 4 — Reinforcement Learning in Simulation:** Use `SimulatedEnvironment` `reset()` / `step()` interfaces for policy optimization without external access.
+## Phase 3: Dataset Engineering and Neural Pretraining (Current — v0.3.0)
+- Configurable dataset source registry (`configs/dataset_sources.json`), approval-gated resumable downloads, offline imports, and cache storage reporting.
+- Streaming `.txt`/`.jsonl`/`.csv`/`.md`/`.xml.bz2` preparation and memory-mapped `uint16`/`uint32` `.bin` token datasets.
+- Incremental BPE tokenizer acceleration and strict checkpoint vocabulary compatibility verification.
+- Four pretraining profiles (`configs/pilot.json`, `small.json`, `medium.json`, `research.json`) targeting 1M, 10M, 50M, and 150M tokens.
+- Atomic checkpoints, disk checks, RNG + dataset position restoration, and extended training dashboard.
+- Reproducible language evaluation suite and expanded 12-scenario held-out decision evaluation.
+
+## Pending User Approval
+- Dataset acquisition (recommended: `simple_wikipedia` 362 MB dump or `tinystories` 1.92 GB) and Pilot (1M tokens) -> Small (10M) -> Medium (50M) -> Research (150M) pretraining.

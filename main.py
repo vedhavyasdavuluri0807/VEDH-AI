@@ -11,11 +11,15 @@ from typing import Optional
 import torch
 
 from training.benchmark import run_hardware_readiness_benchmark
+from training.binary_dataset import write_binary_splits_from_manifest
 from training.dashboard import load_and_render_dashboard
+from training.dataset_manager import DatasetManager
 from training.evaluate import evaluate_all, run_baseline_episodes, run_simulated_episodes
 from training.evaluate_tokenizer import benchmark_tokenizer_vocab_sizes
+from training.language_eval import evaluate_checkpoint_language_suite
 from training.prepare_dataset import (
     PreparationConfig,
+    benchmark_preprocessing_pipeline,
     prepare_dataset,
     verify_prepared_dataset,
 )
@@ -83,8 +87,52 @@ def cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_list_sources(args: argparse.Namespace) -> int:
+    mgr = DatasetManager(registry_path=args.registry, cache_dir=args.cache_dir)
+    print(json.dumps([s.to_dict() for s in mgr.list_sources()], indent=2))
+    return 0
+
+
+def cmd_plan_dataset(args: argparse.Namespace) -> int:
+    mgr = DatasetManager(registry_path=args.registry, cache_dir=args.cache_dir)
+    source_ids = [s.strip() for s in args.sources.split(",") if s.strip()]
+    plan = mgr.plan_acquisition(source_ids)
+    print(json.dumps(plan, indent=2))
+    return 0
+
+
+def cmd_acquire_dataset(args: argparse.Namespace) -> int:
+    mgr = DatasetManager(registry_path=args.registry, cache_dir=args.cache_dir)
+    if args.local_path:
+        res = mgr.import_local_source(args.source_id, args.local_path)
+    else:
+        res = mgr.download_source(
+            args.source_id,
+            approved=args.approve,
+            expected_sha256=args.sha256,
+        )
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+def cmd_storage_report(args: argparse.Namespace) -> int:
+    mgr = DatasetManager(registry_path=args.registry, cache_dir=args.cache_dir)
+    print(json.dumps(mgr.storage_report(), indent=2))
+    return 0
+
+
 def cmd_prepare_dataset(args: argparse.Namespace) -> int:
     tok = ByteLevelBPETokenizer.load(args.tokenizer) if args.tokenizer else None
+    if args.benchmark:
+        bench = benchmark_preprocessing_pipeline(
+            input_path=args.input,
+            output_dir=args.output,
+            tokenizer=tok,
+            streaming_mode=args.streaming,
+        )
+        print(json.dumps(bench, indent=2))
+        return 0
+
     prep_cfg = PreparationConfig(
         train_split=args.train_split,
         val_split=args.val_split,
@@ -96,6 +144,8 @@ def cmd_prepare_dataset(args: argparse.Namespace) -> int:
         license_name=args.license,
         attribution=args.attribution,
         language=args.language,
+        streaming_mode=args.streaming,
+        token_budget=args.token_budget,
     )
     report = prepare_dataset(
         input_path=args.input,
@@ -103,8 +153,55 @@ def cmd_prepare_dataset(args: argparse.Namespace) -> int:
         prep_config=prep_cfg,
         tokenizer=tok,
     )
+    binary_res = None
+    if args.binary:
+        if tok is None:
+            print("Error: --binary requires --tokenizer.", file=sys.stderr)
+            return 1
+        binary_res = write_binary_splits_from_manifest(
+            report.manifest_path, tok, output_dir=args.output, token_budget=args.token_budget
+        )
     verification = verify_prepared_dataset(report.manifest_path)
-    print(json.dumps({"preparation": report.__dict__, "verification": verification}, indent=2))
+    print(
+        json.dumps(
+            {
+                "preparation": report.__dict__,
+                "binary_splits": binary_res,
+                "verification": verification,
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def cmd_write_binary(args: argparse.Namespace) -> int:
+    tok = ByteLevelBPETokenizer.load(args.tokenizer)
+    res = write_binary_splits_from_manifest(
+        manifest_path=args.manifest,
+        tokenizer=tok,
+        output_dir=args.output,
+        token_budget=args.token_budget,
+    )
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+def cmd_eval_language(args: argparse.Namespace) -> int:
+    cfg = _load_config(args.config)
+    tok_path = _resolve_tokenizer_path(cfg, args.tokenizer)
+    ckpt_path = _resolve_checkpoint_path(cfg, args.checkpoint, kind="language")
+    if not tok_path.exists() or not ckpt_path.exists():
+        print(f"Error: Missing tokenizer ({tok_path}) or checkpoint ({ckpt_path}).", file=sys.stderr)
+        return 1
+    out_path = args.output or str(Path(cfg.training.log_dir) / "language_eval_report.json")
+    report = evaluate_checkpoint_language_suite(
+        checkpoint_path=ckpt_path,
+        tokenizer_path=tok_path,
+        dataset_path=args.dataset,
+        output_path=out_path,
+    )
+    print(json.dumps(report, indent=2))
     return 0
 
 
@@ -443,10 +540,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_info.add_argument("--config", default="configs/default.json", help="Path to JSON configuration.")
     p_info.set_defaults(func=cmd_info)
 
+    p_lsrc = sub.add_parser("list-sources", help="List configured dataset sources, licenses, and sizes.")
+    p_lsrc.add_argument("--registry", default="configs/dataset_sources.json", help="Dataset source registry JSON.")
+    p_lsrc.add_argument("--cache-dir", default="data/raw/cache", help="Local raw cache directory.")
+    p_lsrc.set_defaults(func=cmd_list_sources)
+
+    p_plan = sub.add_parser("plan-dataset", help="Compute dataset acquisition plan, disk check, and license summary.")
+    p_plan.add_argument("--sources", required=True, help="Comma-separated source IDs from registry.")
+    p_plan.add_argument("--registry", default="configs/dataset_sources.json", help="Dataset source registry JSON.")
+    p_plan.add_argument("--cache-dir", default="data/raw/cache", help="Local raw cache directory.")
+    p_plan.set_defaults(func=cmd_plan_dataset)
+
+    p_acq = sub.add_parser("acquire-dataset", help="Import local dataset or download explicitly approved dataset source.")
+    p_acq.add_argument("--source-id", required=True, help="Registered source ID.")
+    p_acq.add_argument("--local-path", default=None, help="Offline local path to import instead of downloading.")
+    p_acq.add_argument("--approve", action="store_true", help="Explicitly approve network download for registered source.")
+    p_acq.add_argument("--sha256", default=None, help="Optional expected SHA-256 hash.")
+    p_acq.add_argument("--registry", default="configs/dataset_sources.json", help="Dataset source registry JSON.")
+    p_acq.add_argument("--cache-dir", default="data/raw/cache", help="Local raw cache directory.")
+    p_acq.set_defaults(func=cmd_acquire_dataset)
+
+    p_stor = sub.add_parser("storage-report", help="Report local raw dataset cache usage and free disk space.")
+    p_stor.add_argument("--registry", default="configs/dataset_sources.json", help="Dataset source registry JSON.")
+    p_stor.add_argument("--cache-dir", default="data/raw/cache", help="Local raw cache directory.")
+    p_stor.set_defaults(func=cmd_storage_report)
+
     p_prep = sub.add_parser("prepare-dataset", help="Clean, deduplicate, split, and verify a local dataset.")
-    p_prep.add_argument("--input", default="data/examples/demo_corpus", help="Input .txt/.jsonl/.csv/.md file or directory.")
+    p_prep.add_argument("--input", default="data/examples/demo_corpus", help="Input .txt/.jsonl/.csv/.md/.xml.bz2 file or directory.")
     p_prep.add_argument("--output", default="data/processed/demo", help="Output directory for splits and manifest.json.")
-    p_prep.add_argument("--tokenizer", default=None, help="Optional tokenizer.json for exact token counts.")
+    p_prep.add_argument("--tokenizer", default=None, help="Optional tokenizer.json for exact token counts / --binary.")
     p_prep.add_argument("--train-split", type=float, default=0.8, help="Training split fraction.")
     p_prep.add_argument("--val-split", type=float, default=0.1, help="Validation split fraction.")
     p_prep.add_argument("--test-split", type=float, default=0.1, help="Test split fraction.")
@@ -457,7 +579,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--license", default="Apache-2.0", help="Dataset license identifier.")
     p_prep.add_argument("--attribution", default="Original VEDH-AI local demonstration corpus", help="License attribution string.")
     p_prep.add_argument("--language", default="en", help="Primary dataset language code.")
+    p_prep.add_argument("--streaming", action="store_true", help="Stream corpus directly to splits with O(1) RAM.")
+    p_prep.add_argument("--binary", action="store_true", help="Also write memory-mapped uint16/uint32 .bin token files.")
+    p_prep.add_argument("--token-budget", type=int, default=None, help="Optional max tokens cap.")
+    p_prep.add_argument("--benchmark", action="store_true", help="Run preprocessing throughput benchmark.")
     p_prep.set_defaults(func=cmd_prepare_dataset)
+
+    p_wbin = sub.add_parser("write-binary", help="Tokenize prepared manifest splits into memory-mapped .bin files.")
+    p_wbin.add_argument("--manifest", default="data/processed/demo/manifest.json", help="Prepared manifest.json path.")
+    p_wbin.add_argument("--tokenizer", required=True, help="Trained tokenizer.json path.")
+    p_wbin.add_argument("--output", default=None, help="Output directory (defaults to manifest folder).")
+    p_wbin.add_argument("--token-budget", type=int, default=None, help="Optional training token cap.")
+    p_wbin.set_defaults(func=cmd_write_binary)
+
+    p_leval = sub.add_parser("eval-language", help="Run reproducible prompt suite, diversity, repetition, and test perplexity eval.")
+    p_leval.add_argument("--config", default="configs/default.json", help="Path to JSON configuration.")
+    p_leval.add_argument("--tokenizer", default=None, help="Trained tokenizer.json path.")
+    p_leval.add_argument("--checkpoint", default=None, help="Checkpoint path.")
+    p_leval.add_argument("--dataset", default="data/processed/demo/manifest.json", help="Dataset or manifest.json.")
+    p_leval.add_argument("--output", default=None, help="Output JSON report path.")
+    p_leval.set_defaults(func=cmd_eval_language)
 
     p_ver = sub.add_parser("verify-dataset", help="Verify prepared dataset SHA-256 checksums and split isolation.")
     p_ver.add_argument("--manifest", default="data/processed/demo/manifest.json", help="Path to manifest.json.")
