@@ -1,4 +1,4 @@
-{"id": "doc_01", "topic": "architecture", "text": "VEDH-10M uses eight decoder layers with eight attention heads and an embedding dimension of two hundred fifty-six."}
+{"id": "doc_01", "topic": "architecture", "text": "VEDH-7.5M uses eight decoder layers with eight attention heads and an embedding dimension of two hundred fifty-six."}
 {"id": "doc_02", "topic": "tokenizer", "text": "Byte-level BPE maps every UTF-8 byte to a reversible Unicode symbol before learning deterministic merge rules."}
 {"id": "doc_03", "topic": "training", "text": "Language modeling optimizes next-token cross-entropy loss across packed context windows without document leakage."}
 {"id": "doc_04", "topic": "attention", "text": "Scaled dot-product attention divides query-key inner products by the square root of head dimension."}

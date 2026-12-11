@@ -1,4 +1,4 @@
-"""Command-line interface for VEDH-AI Phase 1."""
+"""Command-line interface for VEDH-AI Phase 2."""
 
 from __future__ import annotations
 
@@ -10,8 +10,16 @@ from typing import Optional
 
 import torch
 
+from training.benchmark import run_hardware_readiness_benchmark
+from training.dashboard import load_and_render_dashboard
 from training.evaluate import evaluate_all, run_baseline_episodes, run_simulated_episodes
-from training.train_decision import train_decision_head
+from training.evaluate_tokenizer import benchmark_tokenizer_vocab_sizes
+from training.prepare_dataset import (
+    PreparationConfig,
+    prepare_dataset,
+    verify_prepared_dataset,
+)
+from training.train_decision import compare_decision_strategies, train_decision_head
 from training.train_language import load_checkpoint, train_language_model
 from training.train_tokenizer import train_tokenizer_from_config
 from vedh import __version__
@@ -75,11 +83,63 @@ def cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_prepare_dataset(args: argparse.Namespace) -> int:
+    tok = ByteLevelBPETokenizer.load(args.tokenizer) if args.tokenizer else None
+    prep_cfg = PreparationConfig(
+        train_split=args.train_split,
+        val_split=args.val_split,
+        test_split=args.test_split,
+        seed=args.seed,
+        min_chars=args.min_chars,
+        min_words=args.min_words,
+        dataset_tier=args.tier,
+        license_name=args.license,
+        attribution=args.attribution,
+        language=args.language,
+    )
+    report = prepare_dataset(
+        input_path=args.input,
+        output_dir=args.output,
+        prep_config=prep_cfg,
+        tokenizer=tok,
+    )
+    verification = verify_prepared_dataset(report.manifest_path)
+    print(json.dumps({"preparation": report.__dict__, "verification": verification}, indent=2))
+    return 0
+
+
+def cmd_verify_dataset(args: argparse.Namespace) -> int:
+    res = verify_prepared_dataset(args.manifest)
+    print(json.dumps(res, indent=2))
+    return 0
+
+
 def cmd_train_tokenizer(args: argparse.Namespace) -> int:
     cfg = _load_config(args.config)
     out_path = args.output or str(Path(cfg.training.checkpoint_dir) / "tokenizer.json")
-    summary = train_tokenizer_from_config(cfg, dataset_path=args.dataset, output_path=out_path)
+    summary = train_tokenizer_from_config(
+        cfg,
+        dataset_path=args.dataset,
+        output_path=out_path,
+        train_only=not args.include_eval_in_train,
+    )
     print(json.dumps(summary, indent=2))
+    return 0
+
+
+def cmd_benchmark_tokenizer(args: argparse.Namespace) -> int:
+    cfg = _load_config(args.config)
+    vocab_sizes = [int(v.strip()) for v in args.vocab_sizes.split(",") if v.strip()]
+    out_path = args.output or str(Path(cfg.training.log_dir) / "tokenizer_benchmark.json")
+    report = benchmark_tokenizer_vocab_sizes(
+        dataset_path=args.dataset,
+        vocab_sizes=vocab_sizes,
+        min_frequency=args.min_frequency,
+        val_split=cfg.training.val_split,
+        seed=cfg.seed,
+        output_path=out_path,
+    )
+    print(json.dumps(report, indent=2))
     return 0
 
 
@@ -100,9 +160,14 @@ def cmd_train_language(args: argparse.Namespace) -> int:
         tokenizer_path=tok_path,
         resume_from=args.resume,
         max_steps_override=args.max_steps,
+        max_tokens_override=args.max_tokens,
+        max_duration_override=args.max_duration,
         output_checkpoint=args.output,
+        show_dashboard=args.dashboard,
     )
-    print(json.dumps(result.__dict__, indent=2))
+    summary = dict(result.__dict__)
+    summary["history_points"] = len(summary.pop("history", []))
+    print(json.dumps(summary, indent=2))
     return 0
 
 
@@ -124,8 +189,54 @@ def cmd_train_decision(args: argparse.Namespace) -> int:
         decision_dataset_path=args.dataset,
         output_checkpoint=args.output,
         epochs_override=args.epochs,
+        backbone_mode_override=args.backbone_mode,
     )
     print(json.dumps(result.__dict__, indent=2))
+    return 0
+
+
+def cmd_compare_decision(args: argparse.Namespace) -> int:
+    cfg = _load_config(args.config)
+    tok_path = _resolve_tokenizer_path(cfg, args.tokenizer)
+    ckpt_path = _resolve_checkpoint_path(cfg, args.checkpoint, kind="language")
+    if not tok_path.exists() or not ckpt_path.exists():
+        print(
+            f"Error: Missing tokenizer ({tok_path}) or language checkpoint ({ckpt_path}).",
+            file=sys.stderr,
+        )
+        return 1
+
+    report = compare_decision_strategies(
+        config=cfg,
+        tokenizer_path=tok_path,
+        language_checkpoint=ckpt_path,
+        language_dataset_path=args.dataset,
+        epochs_override=args.epochs,
+    )
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def cmd_benchmark_hardware(args: argparse.Namespace) -> int:
+    cfg = _load_config(args.config)
+    batch_sizes = [int(x.strip()) for x in args.batch_sizes.split(",") if x.strip()]
+    context_lengths = [int(x.strip()) for x in args.context_lengths.split(",") if x.strip()]
+    out_path = args.output or str(Path(cfg.training.log_dir) / "hardware_benchmark.json")
+    report = run_hardware_readiness_benchmark(
+        config=cfg,
+        batch_sizes=batch_sizes,
+        context_lengths=context_lengths,
+        steps=args.steps,
+        output_path=out_path,
+    )
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    cfg = _load_config(args.config)
+    metrics_path = Path(args.metrics_file) if args.metrics_file else Path(cfg.training.log_dir) / "language_metrics.json"
+    print(load_and_render_dashboard(metrics_path))
     return 0
 
 
@@ -324,7 +435,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="vedh",
-        description="VEDH-AI Phase 1 CLI: offline neural architecture, BPE tokenizer, training, and simulated decisions.",
+        description="VEDH-AI Phase 2 CLI: offline dataset engine, BPE benchmarks, training dashboard, and simulated decisions.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -332,19 +443,51 @@ def build_parser() -> argparse.ArgumentParser:
     p_info.add_argument("--config", default="configs/default.json", help="Path to JSON configuration.")
     p_info.set_defaults(func=cmd_info)
 
-    p_tok = sub.add_parser("train-tokenizer", help="Train custom byte-level BPE tokenizer on local data.")
+    p_prep = sub.add_parser("prepare-dataset", help="Clean, deduplicate, split, and verify a local dataset.")
+    p_prep.add_argument("--input", default="data/examples/demo_corpus", help="Input .txt/.jsonl/.csv/.md file or directory.")
+    p_prep.add_argument("--output", default="data/processed/demo", help="Output directory for splits and manifest.json.")
+    p_prep.add_argument("--tokenizer", default=None, help="Optional tokenizer.json for exact token counts.")
+    p_prep.add_argument("--train-split", type=float, default=0.8, help="Training split fraction.")
+    p_prep.add_argument("--val-split", type=float, default=0.1, help="Validation split fraction.")
+    p_prep.add_argument("--test-split", type=float, default=0.1, help="Test split fraction.")
+    p_prep.add_argument("--seed", type=int, default=42, help="Deterministic split seed.")
+    p_prep.add_argument("--min-chars", type=int, default=20, help="Minimum cleaned characters per document.")
+    p_prep.add_argument("--min-words", type=int, default=4, help="Minimum words per document.")
+    p_prep.add_argument("--tier", default="demonstration", choices=["demonstration", "production"], help="Dataset tier label.")
+    p_prep.add_argument("--license", default="Apache-2.0", help="Dataset license identifier.")
+    p_prep.add_argument("--attribution", default="Original VEDH-AI local demonstration corpus", help="License attribution string.")
+    p_prep.add_argument("--language", default="en", help="Primary dataset language code.")
+    p_prep.set_defaults(func=cmd_prepare_dataset)
+
+    p_ver = sub.add_parser("verify-dataset", help="Verify prepared dataset SHA-256 checksums and split isolation.")
+    p_ver.add_argument("--manifest", default="data/processed/demo/manifest.json", help="Path to manifest.json.")
+    p_ver.set_defaults(func=cmd_verify_dataset)
+
+    p_tok = sub.add_parser("train-tokenizer", help="Train custom byte-level BPE tokenizer on local training data.")
     p_tok.add_argument("--config", default="configs/default.json", help="Path to JSON configuration.")
-    p_tok.add_argument("--dataset", default="data/examples/corpus.txt", help="Local .txt/.jsonl file or directory.")
+    p_tok.add_argument("--dataset", default="data/examples/demo_corpus", help="Dataset path or prepared manifest.json.")
     p_tok.add_argument("--output", default=None, help="Output tokenizer JSON path.")
+    p_tok.add_argument("--include-eval-in-train", action="store_true", help="Disable train-split isolation (not recommended).")
     p_tok.set_defaults(func=cmd_train_tokenizer)
+
+    p_btok = sub.add_parser("benchmark-tokenizer", help="Compare BPE vocabulary sizes (e.g. 1024, 2048, 4096) on local data.")
+    p_btok.add_argument("--config", default="configs/default.json", help="Path to JSON configuration.")
+    p_btok.add_argument("--dataset", default="data/examples/demo_corpus", help="Dataset path or prepared manifest.json.")
+    p_btok.add_argument("--vocab-sizes", default="1024,2048,4096", help="Comma-separated vocabulary sizes to benchmark.")
+    p_btok.add_argument("--min-frequency", type=int, default=2, help="Minimum pair merge frequency.")
+    p_btok.add_argument("--output", default=None, help="Optional output JSON report path.")
+    p_btok.set_defaults(func=cmd_benchmark_tokenizer)
 
     p_lang = sub.add_parser("train-language", help="Train the decoder-only Transformer on local language data.")
     p_lang.add_argument("--config", default="configs/default.json", help="Path to JSON configuration.")
-    p_lang.add_argument("--dataset", default="data/examples/corpus.txt", help="Local .txt/.jsonl file or directory.")
+    p_lang.add_argument("--dataset", default="data/examples/demo_corpus", help="Dataset path or prepared manifest.json.")
     p_lang.add_argument("--tokenizer", default=None, help="Path to trained tokenizer.json.")
     p_lang.add_argument("--resume", default=None, help="Checkpoint path to resume training from.")
     p_lang.add_argument("--max-steps", type=int, default=None, help="Override configured max training steps.")
+    p_lang.add_argument("--max-tokens", type=int, default=None, help="Stop after processing this many tokens.")
+    p_lang.add_argument("--max-duration", type=float, default=None, help="Stop after this many seconds.")
     p_lang.add_argument("--output", default=None, help="Output checkpoint path.")
+    p_lang.add_argument("--dashboard", action="store_true", help="Render live terminal training dashboard.")
     p_lang.set_defaults(func=cmd_train_language)
 
     p_dec = sub.add_parser("train-decision", help="Train the decision-making head on synthetic decision trajectories.")
@@ -353,14 +496,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_dec.add_argument("--checkpoint", default=None, help="Optional language checkpoint to initialize backbone from.")
     p_dec.add_argument("--dataset", default=None, help="Optional JSONL decision dataset path.")
     p_dec.add_argument("--epochs", type=int, default=None, help="Override configured decision training epochs.")
+    p_dec.add_argument("--backbone-mode", choices=["frozen", "joint", "reduced_lr"], default=None, help="Backbone training strategy.")
     p_dec.add_argument("--output", default=None, help="Output decision checkpoint path.")
     p_dec.set_defaults(func=cmd_train_decision)
+
+    p_cdec = sub.add_parser("compare-decision", help="Compare frozen, joint, and reduced_lr decision training strategies.")
+    p_cdec.add_argument("--config", default="configs/default.json", help="Path to JSON configuration.")
+    p_cdec.add_argument("--tokenizer", default=None, help="Path to trained tokenizer.json.")
+    p_cdec.add_argument("--checkpoint", default=None, help="Base language checkpoint.")
+    p_cdec.add_argument("--dataset", default="data/examples/demo_corpus", help="Language dataset for val_loss impact measurement.")
+    p_cdec.add_argument("--epochs", type=int, default=None, help="Override decision epochs per strategy.")
+    p_cdec.set_defaults(func=cmd_compare_decision)
+
+    p_bench = sub.add_parser("benchmark-hardware", help="Benchmark VRAM, throughput, and stability across batch/context sizes.")
+    p_bench.add_argument("--config", default="configs/default.json", help="Path to JSON configuration.")
+    p_bench.add_argument("--batch-sizes", default="4,8,16", help="Comma-separated batch sizes.")
+    p_bench.add_argument("--context-lengths", default="128,256,512", help="Comma-separated context lengths.")
+    p_bench.add_argument("--steps", type=int, default=8, help="Measured steps per configuration.")
+    p_bench.add_argument("--output", default=None, help="Output JSON report path.")
+    p_bench.set_defaults(func=cmd_benchmark_hardware)
+
+    p_dash = sub.add_parser("dashboard", help="Render latest real training metrics from language_metrics.json.")
+    p_dash.add_argument("--config", default="configs/default.json", help="Path to JSON configuration.")
+    p_dash.add_argument("--metrics-file", default=None, help="Explicit path to language_metrics.json.")
+    p_dash.set_defaults(func=cmd_dashboard)
 
     p_gen = sub.add_parser("generate", help="Autoregressively generate text from a prompt.")
     p_gen.add_argument("--config", default="configs/default.json", help="Path to JSON configuration.")
     p_gen.add_argument("--tokenizer", default=None, help="Path to trained tokenizer.json.")
     p_gen.add_argument("--checkpoint", default=None, help="Checkpoint path.")
-    p_gen.add_argument("--prompt", default="VEDH-AI", help="Input prompt text.")
+    p_gen.add_argument("--prompt", default="VEDH-7.5M", help="Input prompt text.")
     p_gen.add_argument("--max-new-tokens", type=int, default=48, help="Maximum new tokens to generate.")
     p_gen.add_argument("--temperature", type=float, default=0.8, help="Sampling temperature (0 for greedy).")
     p_gen.add_argument("--top-k", type=int, default=40, help="Top-k sampling cutoff.")
@@ -392,7 +557,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--config", default="configs/default.json", help="Path to JSON configuration.")
     p_eval.add_argument("--tokenizer", default=None, help="Path to trained tokenizer.json.")
     p_eval.add_argument("--checkpoint", default=None, help="Checkpoint path.")
-    p_eval.add_argument("--dataset", default="data/examples/corpus.txt", help="Language dataset for validation loss.")
+    p_eval.add_argument("--dataset", default="data/examples/demo_corpus", help="Language dataset or manifest.json.")
     p_eval.set_defaults(func=cmd_evaluate)
 
     return parser
@@ -406,4 +571,3 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

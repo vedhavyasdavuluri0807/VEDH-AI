@@ -1,11 +1,10 @@
-"""Supervised training for the VEDH-AI decision-making head."""
+"""Supervised training and stability comparison for the VEDH-AI decision head."""
 
 from __future__ import annotations
 
 import json
-import random
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -13,16 +12,30 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
-from training.train_language import load_checkpoint, save_checkpoint, set_seed
+from training.dataset import build_language_datasets
+from training.train_language import (
+    compute_perplexity,
+    evaluate_language_loss,
+    load_checkpoint,
+    save_checkpoint,
+    set_seed,
+)
 from vedh.config import VEDHConfig, detect_hardware, resolve_device_and_precision
 from vedh.decision import (
+    DecisionEngine,
     DecisionInput,
     RandomDecisionBaseline,
     RuleBasedDecisionBaseline,
     build_action_mask,
     format_decision_input,
 )
-from vedh.environment import HELD_OUT_SCENARIOS, TRAIN_SCENARIOS, ScenarioSpec, SimulatedEnvironment
+from vedh.environment import (
+    HELD_OUT_SCENARIOS,
+    TRAIN_SCENARIOS,
+    ScenarioSpec,
+    SimulatedEnvironment,
+    check_scenario_isolation,
+)
 from vedh.model import VEDHModel
 from vedh.tokenizer import ByteLevelBPETokenizer
 
@@ -225,6 +238,9 @@ class DecisionDataset(Dataset[Tuple[torch.Tensor, torch.Tensor, torch.Tensor, to
         self.action_to_idx = {a: i for i, a in enumerate(actions)}
         self.samples: List[Tuple[List[int], List[int], List[bool], int]] = []
 
+        raw_items: List[Tuple[List[int], List[bool], int]] = []
+        max_seen_len = 1
+
         for ex in examples:
             if ex.target_action not in self.action_to_idx:
                 raise ValueError(f"Unknown target action: {ex.target_action}")
@@ -245,13 +261,7 @@ class DecisionDataset(Dataset[Tuple[torch.Tensor, torch.Tensor, torch.Tensor, to
                 max_length=context_length,
                 pad_to_max_length=False,
             )
-            real_len = len(ids)
-            attn_mask = [1] * real_len
-            if real_len < context_length:
-                pad_len = context_length - real_len
-                ids = ids + [tokenizer.pad_id] * pad_len
-                attn_mask = attn_mask + [0] * pad_len
-
+            max_seen_len = max(max_seen_len, len(ids))
             action_mask = build_action_mask(
                 actions,
                 ex.available_actions if ex.available_actions else None,
@@ -259,6 +269,16 @@ class DecisionDataset(Dataset[Tuple[torch.Tensor, torch.Tensor, torch.Tensor, to
                 max_steps=ex.max_steps,
             )
             target_idx = self.action_to_idx[ex.target_action]
+            raw_items.append((ids, action_mask, target_idx))
+
+        pad_target_len = min(context_length, max_seen_len)
+        for ids, action_mask, target_idx in raw_items:
+            real_len = len(ids)
+            attn_mask = [1] * real_len
+            if real_len < pad_target_len:
+                pad_len = pad_target_len - real_len
+                ids = ids + [tokenizer.pad_id] * pad_len
+                attn_mask = attn_mask + [0] * pad_len
             self.samples.append((ids, attn_mask, action_mask, target_idx))
 
     def __len__(self) -> int:
@@ -278,6 +298,7 @@ class DecisionDataset(Dataset[Tuple[torch.Tensor, torch.Tensor, torch.Tensor, to
 class DecisionTrainingResult:
     """Measured results from supervised decision-head training and held-out evaluation."""
 
+    backbone_mode: str
     epochs: int
     train_examples: int
     eval_examples: int
@@ -353,6 +374,58 @@ def evaluate_decision_examples(
     }
 
 
+def _resolve_backbone_mode(config: VEDHConfig, override: Optional[str]) -> str:
+    mode = override or config.decision.backbone_mode
+    if override is None and config.decision.freeze_backbone and mode == "joint":
+        mode = "frozen"
+    if mode not in {"frozen", "joint", "reduced_lr"}:
+        raise ValueError(f"Unsupported backbone_mode '{mode}'. Expected 'frozen', 'joint', or 'reduced_lr'.")
+    return mode
+
+
+def _build_decision_optimizer(
+    model: VEDHModel,
+    config: VEDHConfig,
+    backbone_mode: str,
+) -> Tuple[torch.optim.AdamW, List[torch.nn.Parameter]]:
+    head_params: List[torch.nn.Parameter] = []
+    backbone_params: List[torch.nn.Parameter] = []
+    seen: set[int] = set()
+
+    for name, param in model.named_parameters():
+        ptr = param.data_ptr()
+        if ptr in seen:
+            continue
+        seen.add(ptr)
+        if name.startswith("decision_head."):
+            param.requires_grad = True
+            head_params.append(param)
+        elif backbone_mode == "frozen":
+            param.requires_grad = False
+        else:
+            param.requires_grad = True
+            backbone_params.append(param)
+
+    base_lr = config.decision.learning_rate
+    if backbone_mode == "frozen":
+        groups = [{"params": head_params, "lr": base_lr}]
+        trainable = head_params
+    elif backbone_mode == "reduced_lr":
+        groups = [
+            {"params": head_params, "lr": base_lr},
+            {"params": backbone_params, "lr": base_lr * config.decision.backbone_lr_scale},
+        ]
+        trainable = head_params + backbone_params
+    else:
+        groups = [
+            {"params": head_params + backbone_params, "lr": base_lr},
+        ]
+        trainable = head_params + backbone_params
+
+    optimizer = torch.optim.AdamW(groups, lr=base_lr, weight_decay=0.01)
+    return optimizer, trainable
+
+
 def train_decision_head(
     config: VEDHConfig,
     tokenizer_path: str | Path,
@@ -360,11 +433,13 @@ def train_decision_head(
     decision_dataset_path: Optional[str | Path] = None,
     output_checkpoint: Optional[str | Path] = None,
     epochs_override: Optional[int] = None,
+    backbone_mode_override: Optional[str] = None,
 ) -> DecisionTrainingResult:
     """Train the decision head independently on supervised decision trajectories."""
     set_seed(config.seed)
-    tokenizer = ByteLevelBPETokenizer.load(tokenizer_path)
+    check_scenario_isolation(TRAIN_SCENARIOS, HELD_OUT_SCENARIOS)
 
+    tokenizer = ByteLevelBPETokenizer.load(tokenizer_path)
     if tokenizer.vocab_size != config.model.vocab_size:
         config.model.vocab_size = tokenizer.vocab_size
         config.tokenizer.vocab_size = tokenizer.vocab_size
@@ -375,24 +450,28 @@ def train_decision_head(
 
     language_trained_flag = False
     language_steps_count = 0
+    tokens_processed = 0
     if checkpoint_in is not None and Path(checkpoint_in).exists():
         model, loaded_cfg, payload = load_checkpoint(checkpoint_in, device=device)
         config.model = loaded_cfg.model
         language_trained_flag = bool(payload.get("language_trained", False))
-        language_steps_count = int(payload.get("language_steps", payload.get("step", 0)) if language_trained_flag else 0)
+        language_steps_count = int(
+            payload.get("language_steps", payload.get("step", 0)) if language_trained_flag else 0
+        )
+        tokens_processed = int(payload.get("tokens_processed", 0))
     else:
         model = VEDHModel(config.model, config.decision).to(device)
 
-    if config.decision.freeze_backbone:
-        for name, param in model.named_parameters():
-            if not name.startswith("decision_head."):
-                param.requires_grad = False
+    backbone_mode = _resolve_backbone_mode(config, backbone_mode_override)
+    optimizer, trainable_params = _build_decision_optimizer(model, config, backbone_mode)
 
     if decision_dataset_path is not None:
         train_examples = load_decision_jsonl(decision_dataset_path)
     else:
         train_examples = (
-            build_synthetic_decision_examples(TRAIN_SCENARIOS, max_steps=config.decision.max_steps_per_episode)
+            build_synthetic_decision_examples(
+                TRAIN_SCENARIOS, max_steps=config.decision.max_steps_per_episode
+            )
             + _augment_synthetic_paraphrases(max_steps=config.decision.max_steps_per_episode)
         )
 
@@ -411,13 +490,6 @@ def train_decision_head(
         train_ds,
         batch_size=min(config.decision.batch_size, len(train_ds)),
         shuffle=True,
-    )
-
-    trainable_params = [p for p in model.parameters() if p.requires_grad]
-    optimizer = torch.optim.AdamW(
-        trainable_params,
-        lr=config.decision.learning_rate,
-        weight_decay=0.01,
     )
 
     epochs = epochs_override if epochs_override is not None else config.decision.epochs
@@ -451,7 +523,6 @@ def train_decision_head(
         if initial_loss is None:
             initial_loss = last_loss
 
-    # Unfreeze backbone after training so saved model remains clean
     for param in model.parameters():
         param.requires_grad = True
 
@@ -477,8 +548,10 @@ def train_decision_head(
         language_trained=language_trained_flag,
         decision_trained=True,
         language_steps=language_steps_count,
+        tokens_processed=tokens_processed,
         tokenizer_path=str(tokenizer_path),
         extra={
+            "backbone_mode": backbone_mode,
             "train_accuracy": train_metrics["neural_accuracy"],
             "held_out_accuracy": held_out_metrics["neural_accuracy"],
         },
@@ -489,6 +562,7 @@ def train_decision_head(
     with (log_dir / "decision_training_summary.json").open("w", encoding="utf-8") as f:
         json.dump(
             {
+                "backbone_mode": backbone_mode,
                 "epochs": epochs,
                 "train": train_metrics,
                 "held_out": held_out_metrics,
@@ -499,6 +573,7 @@ def train_decision_head(
         )
 
     return DecisionTrainingResult(
+        backbone_mode=backbone_mode,
         epochs=epochs,
         train_examples=len(train_examples),
         eval_examples=len(held_out_examples),
@@ -512,3 +587,108 @@ def train_decision_head(
         elapsed_seconds=round(time.perf_counter() - t0, 3),
     )
 
+
+def compare_decision_strategies(
+    config: VEDHConfig,
+    tokenizer_path: str | Path,
+    language_checkpoint: str | Path,
+    language_dataset_path: str | Path,
+    epochs_override: Optional[int] = None,
+    output_dir: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Compare frozen, joint, and reduced_lr decision training on accuracy, simulation, and LM val_loss."""
+    isolation = check_scenario_isolation(TRAIN_SCENARIOS, HELD_OUT_SCENARIOS)
+    tokenizer = ByteLevelBPETokenizer.load(tokenizer_path)
+    hardware = detect_hardware()
+    device_str, use_amp, batch_size = resolve_device_and_precision(config, hardware)
+    device = torch.device(device_str)
+
+    base_model, base_cfg, _ = load_checkpoint(language_checkpoint, device=device)
+    _, val_ds, _ = build_language_datasets(
+        dataset_path=language_dataset_path,
+        tokenizer=tokenizer,
+        context_length=base_cfg.model.context_length,
+        val_split=base_cfg.training.val_split,
+        seed=base_cfg.seed,
+    )
+    val_loader = DataLoader(val_ds, batch_size=min(batch_size, len(val_ds)), shuffle=False)
+    baseline_val_loss = evaluate_language_loss(
+        base_model, val_loader, device, tokenizer.pad_id, use_amp
+    )
+    baseline_perplexity = compute_perplexity(baseline_val_loss)
+
+    ckpt_root = Path(output_dir) if output_dir else Path(config.training.checkpoint_dir)
+    ckpt_root.mkdir(parents=True, exist_ok=True)
+    env = SimulatedEnvironment(max_steps=config.decision.max_steps_per_episode, seed=config.seed)
+    held_out_specs = env.list_scenarios(held_out=True)
+
+    modes = ("frozen", "joint", "reduced_lr")
+    comparisons: List[Dict[str, Any]] = []
+
+    for mode in modes:
+        mode_ckpt = ckpt_root / f"decision_{mode}.pt"
+        train_res = train_decision_head(
+            config=VEDHConfig.from_dict(config.to_dict()),
+            tokenizer_path=tokenizer_path,
+            checkpoint_in=language_checkpoint,
+            output_checkpoint=mode_ckpt,
+            epochs_override=epochs_override,
+            backbone_mode_override=mode,
+        )
+        trained_model, loaded_cfg, _ = load_checkpoint(mode_ckpt, device=device)
+        post_val_loss = evaluate_language_loss(
+            trained_model, val_loader, device, tokenizer.pad_id, use_amp
+        )
+        post_ppl = compute_perplexity(post_val_loss)
+
+        engine = DecisionEngine(trained_model, tokenizer, loaded_cfg.decision, device=device)
+        wins = 0
+        for spec in held_out_specs:
+            obs = env.reset(scenario_id=spec.scenario_id)
+            engine.reset_history()
+            done = False
+            while not done:
+                rec = engine.decide(
+                    DecisionInput(
+                        goal=obs.goal,
+                        observation=obs.observation,
+                        context=obs.context,
+                        available_actions=obs.available_actions,
+                        step=obs.step,
+                        max_steps=obs.max_steps,
+                    ),
+                    deterministic=True,
+                )
+                obs, _, done, _ = env.step(rec.action)
+            if env.success:
+                wins += 1
+
+        comparisons.append(
+            {
+                "backbone_mode": mode,
+                "train_accuracy": train_res.train_accuracy,
+                "held_out_decision_accuracy": train_res.held_out_accuracy,
+                "simulated_task_success_rate": round(wins / max(1, len(held_out_specs)), 4),
+                "simulated_episodes_succeeded": wins,
+                "simulated_episodes_total": len(held_out_specs),
+                "language_val_loss_before": round(baseline_val_loss, 6),
+                "language_val_loss_after": round(post_val_loss, 6),
+                "language_val_loss_delta": round(post_val_loss - baseline_val_loss, 6),
+                "language_perplexity_after": round(post_ppl, 4),
+                "checkpoint_path": str(mode_ckpt),
+                "elapsed_seconds": train_res.elapsed_seconds,
+            }
+        )
+
+    report = {
+        "scenario_isolation": isolation,
+        "baseline_language_val_loss": round(baseline_val_loss, 6),
+        "baseline_language_perplexity": round(baseline_perplexity, 4),
+        "strategies": comparisons,
+    }
+    log_dir = Path(config.training.log_dir)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / "decision_comparison.json").write_text(
+        json.dumps(report, indent=2), encoding="utf-8"
+    )
+    return report

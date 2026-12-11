@@ -1,0 +1,8 @@
+id,language,license,text
+csv_01,en,Apache-2.0,"Training throughput depends on batch size, sequence length, mixed precision, and GPU memory bandwidth."
+csv_02,en,Apache-2.0,"Early stopping monitors held-out validation loss and saves the best performing checkpoint automatically."
+csv_03,en,Apache-2.0,"Duplicate document removal prevents repeated lines from inflating validation confidence or distorting token counts."
+csv_04,en,Apache-2.0,"Dataset manifests record SHA-256 checksums, source provenance, and license metadata for offline auditing."
+csv_05,en,Apache-2.0,"Multilingual Unicode preservation ensures accented characters, scripts, and symbols round-trip accurately."
+csv_06,en,Apache-2.0,"This small demonstration corpus verifies the local pipeline and is distinct from a production pretraining dataset."
+

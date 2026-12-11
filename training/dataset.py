@@ -10,71 +10,17 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import torch
 from torch.utils.data import Dataset
 
+from training.prepare_dataset import load_raw_documents, normalize_text
 from vedh.tokenizer import ByteLevelBPETokenizer
 
 
 def load_documents_from_path(path: str | Path) -> List[str]:
-    """Load and validate text documents from a local .txt or .jsonl file or directory."""
-    target = Path(path)
-    if not target.exists():
-        raise FileNotFoundError(f"Dataset path does not exist: {target}")
-
-    files: List[Path]
-    if target.is_dir():
-        files = sorted(
-            [p for p in target.rglob("*") if p.is_file() and p.suffix.lower() in {".txt", ".jsonl"}]
-        )
-        if not files:
-            raise ValueError(f"No .txt or .jsonl files found in directory: {target}")
-    else:
-        if target.suffix.lower() not in {".txt", ".jsonl"}:
-            raise ValueError(f"Unsupported dataset format '{target.suffix}'. Expected .txt or .jsonl.")
-        files = [target]
-
-    documents: List[str] = []
-    for file_path in files:
-        if file_path.suffix.lower() == ".txt":
-            with file_path.open("r", encoding="utf-8") as f:
-                raw = f.read()
-            # Split into non-empty paragraphs or lines if single-line corpus
-            paragraphs = [blk.strip() for blk in raw.split("\n\n") if blk.strip()]
-            if len(paragraphs) <= 1:
-                paragraphs = [line.strip() for line in raw.splitlines() if line.strip()]
-            documents.extend(paragraphs)
-        else:
-            with file_path.open("r", encoding="utf-8") as f:
-                for line_num, line in enumerate(f, start=1):
-                    stripped = line.strip()
-                    if not stripped:
-                        continue
-                    try:
-                        record = json.loads(stripped)
-                    except json.JSONDecodeError as exc:
-                        raise ValueError(
-                            f"Invalid JSON in {file_path} at line {line_num}: {exc}"
-                        ) from exc
-                    if not isinstance(record, dict):
-                        raise ValueError(
-                            f"Expected JSON object in {file_path} at line {line_num}"
-                        )
-                    text = _extract_text_field(record, file_path, line_num)
-                    if text:
-                        documents.append(text)
-
+    """Load and validate text documents from local .txt, .jsonl, .csv, or .md inputs."""
+    raw_docs, _ = load_raw_documents(path)
+    documents = [normalize_text(doc.text) for doc in raw_docs]
+    documents = [doc for doc in documents if doc]
     validate_documents(documents)
     return documents
-
-
-def _extract_text_field(record: Dict[str, object], file_path: Path, line_num: int) -> str:
-    if "text" in record and isinstance(record["text"], str):
-        return record["text"].strip()
-    if "content" in record and isinstance(record["content"], str):
-        return record["content"].strip()
-    if "prompt" in record and "completion" in record:
-        return f"{record['prompt']}\n{record['completion']}".strip()
-    raise ValueError(
-        f"JSONL record at {file_path}:{line_num} must contain 'text', 'content', or 'prompt'+'completion'."
-    )
 
 
 def validate_documents(documents: Sequence[str], min_docs: int = 2) -> None:
@@ -186,17 +132,25 @@ def build_language_datasets(
     val_split: float = 0.1,
     seed: int = 42,
 ) -> Tuple[LanguageModelingDataset, LanguageModelingDataset, Dict[str, int]]:
-    """Load documents, split at document level, and build train/val datasets."""
-    docs = load_documents_from_path(dataset_path)
-    train_docs, val_docs = split_documents(docs, val_split=val_split, seed=seed)
+    """Load documents (or prepared manifest.json), split at document level, and build datasets."""
+    target = Path(dataset_path)
+    if target.is_file() and target.name == "manifest.json":
+        manifest = json.loads(target.read_text(encoding="utf-8"))
+        train_docs = load_documents_from_path(manifest["splits"]["train"]["path"])
+        val_docs = load_documents_from_path(manifest["splits"]["val"]["path"])
+        total_docs = len(train_docs) + len(val_docs)
+    else:
+        docs = load_documents_from_path(target)
+        train_docs, val_docs = split_documents(docs, val_split=val_split, seed=seed)
+        total_docs = len(docs)
+
     train_ds = LanguageModelingDataset(train_docs, tokenizer, context_length=context_length)
     val_ds = LanguageModelingDataset(val_docs, tokenizer, context_length=context_length)
     stats = {
-        "total_documents": len(docs),
+        "total_documents": total_docs,
         "train_documents": len(train_docs),
         "val_documents": len(val_docs),
         "train_sequences": len(train_ds),
         "val_sequences": len(val_ds),
     }
     return train_ds, val_ds, stats
-

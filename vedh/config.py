@@ -92,6 +92,10 @@ class TrainingConfig:
     grad_clip: float = 1.0
     warmup_steps: int = 100
     max_steps: int = 2000
+    max_tokens: Optional[int] = None
+    max_duration_seconds: Optional[float] = None
+    early_stopping_patience: int = 0
+    early_stopping_min_delta: float = 1e-4
     eval_interval: int = 100
     save_interval: int = 250
     log_interval: int = 20
@@ -111,9 +115,11 @@ class DecisionConfig:
     dropout: float = 0.1
     max_steps_per_episode: int = 12
     learning_rate: float = 5e-4
+    backbone_mode: str = "frozen"  # "frozen", "joint", or "reduced_lr"
+    backbone_lr_scale: float = 0.1
     epochs: int = 30
     batch_size: int = 32
-    freeze_backbone: bool = False
+    freeze_backbone: bool = True
 
 
 @dataclass
@@ -128,8 +134,8 @@ class MemoryConfig:
 class VEDHConfig:
     """Top-level configuration container for VEDH-AI."""
 
-    model_name: str = "VEDH-10M"
-    version: str = "0.1.0"
+    model_name: str = "VEDH-7.5M"
+    version: str = "0.2.0"
     seed: int = 42
     model: ModelConfig = field(default_factory=ModelConfig)
     tokenizer: TokenizerConfig = field(default_factory=TokenizerConfig)
@@ -152,20 +158,29 @@ class VEDHConfig:
             raise ValueError("training.val_split must be strictly between 0 and 1")
         if len(self.decision.actions) < 2:
             raise ValueError("decision.actions must contain at least 2 actions")
+        if self.decision.backbone_mode not in {"frozen", "joint", "reduced_lr"}:
+            raise ValueError(
+                f"decision.backbone_mode must be 'frozen', 'joint', or 'reduced_lr', got {self.decision.backbone_mode}"
+            )
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "VEDHConfig":
+        # Preserve backwards compatibility with Phase 1 checkpoints/configs
+        dec_raw = dict(data.get("decision", {}))
+        if "backbone_mode" not in dec_raw and "freeze_backbone" in dec_raw:
+            dec_raw["backbone_mode"] = "frozen" if dec_raw["freeze_backbone"] else "joint"
+
         cfg = cls(
-            model_name=data.get("model_name", "VEDH-10M"),
-            version=data.get("version", "0.1.0"),
+            model_name=data.get("model_name", "VEDH-7.5M"),
+            version=data.get("version", "0.2.0"),
             seed=int(data.get("seed", 42)),
             model=ModelConfig(**data.get("model", {})),
             tokenizer=TokenizerConfig(**data.get("tokenizer", {})),
             training=TrainingConfig(**data.get("training", {})),
-            decision=DecisionConfig(**data.get("decision", {})),
+            decision=DecisionConfig(**dec_raw),
             memory=MemoryConfig(**data.get("memory", {})),
         )
         cfg.validate()
@@ -304,4 +319,3 @@ def resolve_device_and_precision(
         batch_size = 4
 
     return device, mixed_precision, batch_size
-

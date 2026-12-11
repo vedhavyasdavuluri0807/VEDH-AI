@@ -7,8 +7,9 @@ No shell, OS, network, filesystem, or self-modification access exists here.
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+import re
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from vedh.config import DEFAULT_ACTIONS
 
@@ -58,6 +59,32 @@ TRAIN_SCENARIOS: List[ScenarioSpec] = [
         held_out=False,
     ),
     ScenarioSpec(
+        scenario_id="train_grad_norm",
+        domain="gradient_stability",
+        goal="Identify source of gradient norm spikes during pretraining.",
+        workflow_type="diagnostic",
+        initial_detail="Gradient norm spike logged; step trace not yet inspected.",
+        observed_detail="Raw step readings show norm 18.4 on batch 420 with long padding.",
+        clarified_detail="Clipping threshold confirmed at 1.0.",
+        analysis_detail="Root cause diagnosed: unmasked pad loss scaling on short shards.",
+        plan_detail="Plan ready: verify ignore_index padding and lower warmup peak.",
+        final_detail="Gradient stability report delivered.",
+        held_out=False,
+    ),
+    ScenarioSpec(
+        scenario_id="train_memory_pressure",
+        domain="vram_allocation",
+        goal="Troubleshoot rising allocator fragmentation in offline runner.",
+        workflow_type="diagnostic",
+        initial_detail="Allocator warning active; memory snapshot not yet collected.",
+        observed_detail="Raw telemetry shows 5.7 GB reserved across mixed sequence lengths.",
+        clarified_detail="Target sequence cap confirmed at 512 tokens.",
+        analysis_detail="Root cause diagnosed: variable tensor shapes causing block splits.",
+        plan_detail="Plan ready: pad batches to fixed context buckets and clear cache.",
+        final_detail="Allocator remediation guide delivered.",
+        held_out=False,
+    ),
+    ScenarioSpec(
         scenario_id="train_export_clarify",
         domain="report_export",
         goal="Prepare dataset summary report for local inspection.",
@@ -81,6 +108,32 @@ TRAIN_SCENARIOS: List[ScenarioSpec] = [
         analysis_detail="Diagnosed matching record keys and sorted chronologically.",
         plan_detail="Plan ready: format top 5 runs with loss and accuracy fields.",
         final_detail="Evaluation summary delivered.",
+        held_out=False,
+    ),
+    ScenarioSpec(
+        scenario_id="train_split_clarify",
+        domain="corpus_partition",
+        goal="Partition raw local documents into training and validation sets.",
+        workflow_type="clarification",
+        initial_detail="Validation split ratio and random seed are missing from request.",
+        observed_detail="User clarified 10 percent validation split with seed 42.",
+        clarified_detail="Clarified parameters: 90/10 document split using seed 42.",
+        analysis_detail="Diagnosed document count and confirmed zero hash overlap.",
+        plan_detail="Plan ready: write isolated split files and manifest checksums.",
+        final_detail="Partition manifest summary delivered.",
+        held_out=False,
+    ),
+    ScenarioSpec(
+        scenario_id="train_vocab_clarify",
+        domain="tokenizer_config",
+        goal="Train a custom subword vocabulary on prepared English text.",
+        workflow_type="clarification",
+        initial_detail="Desired vocabulary ceiling and minimum frequency are unspecified.",
+        observed_detail="User clarified 4096 vocabulary target and min_frequency 2.",
+        clarified_detail="Clarified config: 4096 merges ceiling with frequency floor 2.",
+        analysis_detail="Diagnosed training split word counts and byte symbol coverage.",
+        plan_detail="Plan ready: run deterministic BPE merge pass and serialize rules.",
+        final_detail="Tokenizer configuration summary delivered.",
         held_out=False,
     ),
     ScenarioSpec(
@@ -109,6 +162,32 @@ TRAIN_SCENARIOS: List[ScenarioSpec] = [
         final_detail="Checkpoint integrity verification delivered.",
         held_out=False,
     ),
+    ScenarioSpec(
+        scenario_id="train_dedup_wait",
+        domain="dedup_sweep",
+        goal="Monitor offline corpus deduplication pass and summarize removals.",
+        workflow_type="async_wait",
+        initial_detail="Deduplication worker is still running and hashing documents.",
+        observed_detail="Sweep finished; raw duplicate counters are ready for review.",
+        clarified_detail="Similarity threshold confirmed at 0.85 Jaccard.",
+        analysis_detail="Diagnosed 14 exact duplicates and 6 near-duplicates removed.",
+        plan_detail="Plan ready: compile retention count and update manifest metadata.",
+        final_detail="Deduplication summary delivered.",
+        held_out=False,
+    ),
+    ScenarioSpec(
+        scenario_id="train_export_wait",
+        domain="metrics_flush",
+        goal="Collect completed CSV metric export and confirm schema validity.",
+        workflow_type="async_wait",
+        initial_detail="Metric writer job is queued and currently flushing rows.",
+        observed_detail="Flush finished; raw CSV column headers and row count available.",
+        clarified_detail="Target log file confirmed as language_metrics.csv.",
+        analysis_detail="Diagnosed valid header fields and monotonic step ordering.",
+        plan_detail="Plan ready: verify non-empty perplexity entries and report readiness.",
+        final_detail="Metric export verification delivered.",
+        held_out=False,
+    ),
 ]
 
 
@@ -127,6 +206,19 @@ HELD_OUT_SCENARIOS: List[ScenarioSpec] = [
         held_out=True,
     ),
     ScenarioSpec(
+        scenario_id="eval_cooling_valve",
+        domain="fluid_loop",
+        goal="Examine coolant flow drop inside test bench loop and suggest adjustment.",
+        workflow_type="diagnostic",
+        initial_detail="Flow alarm active; manifold pressure gauge not yet sampled.",
+        observed_detail="Raw gauge readings show 38 percent pressure drop across bypass.",
+        clarified_detail="Pump duty cycle confirmed at 70 percent.",
+        analysis_detail="Root cause diagnosed: partial airlock obstructing return valve.",
+        plan_detail="Plan ready: bleed return manifold and calibrate valve opening.",
+        final_detail="Coolant adjustment plan delivered.",
+        held_out=True,
+    ),
+    ScenarioSpec(
         scenario_id="eval_schema_clarify",
         domain="parser_config",
         goal="Configure structured log parser for local training metrics.",
@@ -137,6 +229,19 @@ HELD_OUT_SCENARIOS: List[ScenarioSpec] = [
         analysis_detail="Diagnosed required column types for loss, lr, and perplexity.",
         plan_detail="Plan ready: build strict header validator and row parser.",
         final_detail="Parser configuration summary delivered.",
+        held_out=True,
+    ),
+    ScenarioSpec(
+        scenario_id="eval_retention_clarify",
+        domain="storage_policy",
+        goal="Archive old simulation snapshots according to retention rules.",
+        workflow_type="clarification",
+        initial_detail="Maximum snapshot age and destination folder are unclear and missing.",
+        observed_detail="User clarified 14 day retention window into archive_local.",
+        clarified_detail="Clarified rule: retain 14 days and compress older bundles.",
+        analysis_detail="Diagnosed 9 eligible snapshots exceeding retention threshold.",
+        plan_detail="Plan ready: move expired bundles and log freed disk space.",
+        final_detail="Snapshot archival plan delivered.",
         held_out=True,
     ),
     ScenarioSpec(
@@ -152,7 +257,57 @@ HELD_OUT_SCENARIOS: List[ScenarioSpec] = [
         final_detail="Buffer drain completion delivered.",
         held_out=True,
     ),
+    ScenarioSpec(
+        scenario_id="eval_compaction_wait",
+        domain="sqlite_compaction",
+        goal="Confirm offline database vacuum task finished cleanly and check size.",
+        workflow_type="async_wait",
+        initial_detail="Database compaction task is pending and running in background.",
+        observed_detail="Compaction finished; raw page count and byte size ready.",
+        clarified_detail="Target store confirmed as episodic memory database.",
+        analysis_detail="Diagnosed 32 percent page reduction with intact foreign keys.",
+        plan_detail="Plan ready: record compacted byte footprint and resume reads.",
+        final_detail="Database compaction report delivered.",
+        held_out=True,
+    ),
 ]
+
+
+def _word_tokens(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def check_scenario_isolation(
+    train_scenarios: Sequence[ScenarioSpec] = TRAIN_SCENARIOS,
+    eval_scenarios: Sequence[ScenarioSpec] = HELD_OUT_SCENARIOS,
+    max_similarity: float = 0.65,
+) -> Dict[str, Any]:
+    """Verify no identical or near-identical scenarios appear in both train and eval sets."""
+    max_observed = 0.0
+    for tr in train_scenarios:
+        tr_text = f"{tr.domain} {tr.goal} {tr.initial_detail} {tr.observed_detail} {tr.analysis_detail}"
+        tr_words = _word_tokens(tr_text)
+        for ev in eval_scenarios:
+            if tr.scenario_id == ev.scenario_id or tr.domain == ev.domain:
+                raise ValueError(
+                    f"Scenario ID or domain collision between train '{tr.scenario_id}' and eval '{ev.scenario_id}'."
+                )
+            ev_text = f"{ev.domain} {ev.goal} {ev.initial_detail} {ev.observed_detail} {ev.analysis_detail}"
+            ev_words = _word_tokens(ev_text)
+            union = tr_words | ev_words
+            sim = len(tr_words & ev_words) / max(1, len(union))
+            max_observed = max(max_observed, sim)
+            if sim >= max_similarity:
+                raise ValueError(
+                    f"Near-identical scenario leakage ({sim:.3f} >= {max_similarity}) "
+                    f"between '{tr.scenario_id}' and '{ev.scenario_id}'."
+                )
+    return {
+        "isolated": True,
+        "train_scenarios": len(train_scenarios),
+        "eval_scenarios": len(eval_scenarios),
+        "max_jaccard_similarity": round(max_observed, 4),
+    }
 
 
 @dataclass
@@ -376,4 +531,3 @@ class SimulatedEnvironment:
             "step": self._step,
         }
         return obs, reward, self._done, info
-

@@ -10,6 +10,7 @@ from training.train_decision import train_decision_head
 from training.train_language import load_checkpoint, train_language_model
 from training.train_tokenizer import train_tokenizer_from_config
 from vedh.config import VEDHConfig
+from vedh.environment import HELD_OUT_SCENARIOS
 from vedh.generation import generate_text
 from vedh.memory import EpisodicMemory
 from vedh.tokenizer import ByteLevelBPETokenizer
@@ -131,10 +132,10 @@ def test_end_to_end_smoke_pipeline(tmp_path: Path) -> None:
         memory=mem,
         device="cpu",
     )
-    assert sim.episodes_run == 3
+    assert sim.episodes_run == len(HELD_OUT_SCENARIOS)
     counts = mem.count_records()
-    assert counts["episodes"] == 3
-    assert counts["transitions"] >= 3
+    assert counts["episodes"] == len(HELD_OUT_SCENARIOS)
+    assert counts["transitions"] >= len(HELD_OUT_SCENARIOS)
 
     # Also verify full evaluation report
     eval_report = evaluate_all(

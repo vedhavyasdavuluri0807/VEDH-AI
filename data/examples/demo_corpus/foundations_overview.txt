@@ -1,0 +1,32 @@
+VEDH-7.5M represents a compact decoder-only Transformer engineered to operate completely offline on workstation hardware. Each architectural choice balances expressiveness, numerical stability, and memory efficiency within a six-gigabyte GPU envelope.
+
+Tokenization begins by converting arbitrary UTF-8 strings into reversible byte-level symbols. Unlike word-level vocabularies that discard unseen words or emit unknown tokens, byte-level Byte Pair Encoding guarantees lossless round-trip reconstruction across English prose, punctuation, source code snippets, mathematical expressions, and multilingual Unicode characters including accented Latin scripts, Devanagari, Greek letters, and technical symbols.
+
+During subword training, adjacent symbol pairs are counted strictly inside the training partition. Holding validation and test partitions outside tokenizer training prevents frequency leakage and yields realistic compression estimates on unseen documents. Frequent morphemes, prefixes, suffixes, and technical identifiers merge iteratively into subword tokens until either the target vocabulary size is reached or no candidate pair satisfies the minimum frequency threshold.
+
+Positional encoding allows attention heads to distinguish token ordering across sequences up to five hundred twelve tokens. Within each Transformer block, pre-layer normalization stabilizes residual streams before query, key, and value projections compute scaled dot-product self-attention. A lower-triangular causal mask enforces autoregressive conditioning so token prediction at position t depends exclusively on positions zero through t.
+
+Feed-forward layers expand each token representation from two hundred fifty-six dimensions to one thousand twenty-four dimensions through a GELU nonlinearity and project back with scaled initialization. Residual projection scaling divides output weight standard deviations by the square root of twice the layer count, preventing activation variance from growing linearly with network depth.
+
+Optimization uses decoupled weight decay via AdamW, separating parameter decay on linear weights from layer normalization scales and bias terms. Cosine annealing with linear warmup gradually raises learning rates during early steps before decaying smoothly toward the minimum learning rate. Gradient clipping bounds global parameter norm updates when batch statistics fluctuate.
+
+Mixed-precision training accelerates matrix multiplications on Tensor Core GPUs using sixteen-bit floating-point activations while preserving optimizer stability through dynamic gradient scaling. Gradient accumulation allows smaller physical micro-batches to match larger effective batch sizes without exceeding six gigabytes of device memory.
+
+Throughput measurement tracks processed tokens per second and wall-clock elapsed time alongside peak CUDA memory allocation. Monitoring validation cross-entropy and perplexity across intervals enables early stopping when generalization ceases to improve, avoiding unnecessary compute and overfitting on small corpora.
+
+Structured dataset preparation normalizes Unicode sequences to canonical composed form, removes empty records, eliminates exact SHA-256 duplicates, filters near-duplicate paragraphs via shingle similarity, and audits character alpha ratios. Every prepared split records cryptographic checksums, license identifiers, attribution strings, and source provenance inside a verifiable manifest.
+
+Decision-making experiments attach a multi-layer classification head to the final non-padding hidden state of the Transformer backbone. Invalid action masking assigns negative infinity logits to disallowed transitions before softmax normalization, ensuring outputs remain strictly within valid simulated environment actions such as observe, analyze, plan, respond, ask, wait, and stop.
+
+Separating language modeling evaluation from decision classification evaluation reveals how shared backbone updates affect perplexity. Freezing the Transformer backbone during decision fine-tuning preserves language perplexity completely, whereas joint fine-tuning risks catastrophic forgetting on small decision datasets unless a reduced backbone learning rate is applied.
+
+Simulated environments provide reproducible state machines for evaluating multi-step autonomy safely offline. Episodic SQLite memory logs goals, observations, predicted actions, confidence scores, rewards, and terminal outcomes for post-hoc auditing, without modifying neural weights outside explicit gradient optimization loops.
+
+Multilingual readiness begins with Unicode normalization and script auditing. Even when initial Phase 2 experiments emphasize English technical documentation, preserving full UTF-8 byte coverage ensures future multilingual corpora can be incorporated without redesigning tokenizer serialization or embedding indexing.
+
+Careful engineering demands honest reporting of actual capacity limits. A seven-and-a-half-million-parameter model trained on a small demonstration corpus illustrates mechanics and pipeline stability rather than broad world knowledge or conversational fluency. Scaling to production pretraining requires tens to hundreds of millions of cleanly licensed tokens and dedicated validation monitoring.
+
+Memory bandwidth, cache locality, sequence packing efficiency, and dataloader overhead all influence observed tokens per second. Running short hardware readiness benchmarks across multiple batch sizes and context lengths identifies safe operating boundaries before committing to multi-hour runs on local workstation GPUs.
+
+Graceful interruption handling ensures keyboard interrupts flush the latest model weights, optimizer moments, scheduler state, and metric history to disk so long runs can resume seamlessly from the exact completed step without discarding prior progress.
+

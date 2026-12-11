@@ -1,6 +1,6 @@
 {
   "model_name": "VEDH-Lightweight",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "seed": 42,
   "model": {
     "vocab_size": 2048,

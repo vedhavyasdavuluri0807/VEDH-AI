@@ -1,26 +1,19 @@
 # VEDH-AI
 
-**Version:** `0.1.0` | **Initial Model:** `VEDH-10M` | **License:** Apache License 2.0  
+**Version:** `0.2.0` | **Default Model:** `VEDH-7.5M` (`7,547,911` trainable parameters) | **License:** Apache License 2.0  
 **Repository:** https://github.com/vedhavyasdavuluri0807/VEDH-AI
 
 ## 1. Project Introduction
 
-VEDH-AI is an open-source, offline artificial intelligence research project built from scratch in Python and PyTorch. Rather than wrapping external LLMs, pretrained checkpoints, or cloud APIs, Phase 1 implements the full foundational stack locally:
+VEDH-AI is an open-source, offline artificial intelligence research project built from scratch in Python and PyTorch. All components run locally without pretrained models, pretrained tokenizers, or external AI APIs:
 
-- A custom **byte-level Byte Pair Encoding (BPE) tokenizer** trained solely on local corpora.
-- A **decoder-only Transformer** (`VEDH-10M` default architecture) initialized with random weights.
-- A **local training engine** with leak-free document splitting, mixed precision, gradient accumulation, and checkpoint resuming.
-- A **trainable decision-making head** evaluated inside a **sandboxed simulated environment** alongside random and rule-based baselines.
-- A **SQLite episodic memory module** for logging and querying interaction history (strictly distinct from neural weight updates).
+- **Dataset Preparation Engine (`training/prepare_dataset.py`):** Loads `.txt`, `.jsonl`, `.csv`, and `.md` corpora, normalizes Unicode, removes duplicates/low-quality documents, tracks provenance & licenses, verifies SHA-256 integrity, and writes leak-free `train` / `val` / `test` splits.
+- **Custom Byte-Level BPE Tokenizer (`vedh/tokenizer.py`):** Trained strictly on local training partitions with lossless UTF-8 round-trip support and subword benchmarking.
+- **Decoder-Only Transformer (`VEDH-7.5M`):** Built from scratch in PyTorch with random initialization (`7,547,911` parameters at `vocab_size=4096`).
+- **Enhanced Training Engine & Terminal Dashboard (`training/train_language.py`, `training/dashboard.py`):** Supports step, token, and duration budgets, early stopping, graceful interruption/recovery, CUDA mixed precision, tokens/sec & GPU memory monitoring, and CSV/JSON exports.
+- **Decision Head & Controlled Simulation (`vedh/decision.py`, `vedh/environment.py`, `vedh/memory.py`):** Evaluates `frozen`, `joint`, and `reduced_lr` backbone strategies in an isolated in-memory environment with SQLite episodic logging.
 
-## 2. Research Objectives
-
-1. Build transparent, reproducible neural language and decision primitives from scratch without pretrained models or external APIs.
-2. Evaluate decision-head generalization on held-out simulated scenarios compared against non-learned baselines.
-3. Enforce strict safety boundaries in Phase 1: autonomous decisions run solely inside deterministic in-memory state machines with no shell, OS, network, or unrestricted filesystem access.
-4. Report only empirically measured training losses, accuracies, resource footprints, and limitations.
-
-## 3. Architecture Diagram
+## 2. Architecture Diagram
 
 ```text
 Input Text / [GOAL] + [OBS] + [STEP] + [CTX]
@@ -42,116 +35,80 @@ Input Text / [GOAL] + [OBS] + [STEP] + [CTX]
 [Final LayerNorm]
    ├──► [Language Head: Linear(D -> V, tied weights)] ──► Next-Token Logits
    └──► [Decision Head: LayerNorm -> Linear -> GELU -> Linear] ──► 7 Action Logits
-                                                                   (masked softmax)
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for component-level details.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/TRAINING.md](docs/TRAINING.md).
 
-## 4. Installation Guide (Windows / Offline)
-
-1. Clone the repository and switch to the development branch:
-   ```powershell
-   git clone https://github.com/vedhavyasdavuluri0807/VEDH-AI.git
-   cd VEDH-AI
-   ```
-2. Create an isolated Python 3.12 virtual environment and install dependencies:
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install --upgrade pip
-   .\.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu126
-   .\.venv\Scripts\python.exe -m pip install numpy pytest
-   ```
-   For CPU-only environments, install PyTorch from default PyPI (`pip install torch numpy pytest`).
-3. Verify detected hardware and model configuration:
-   ```powershell
-   .\.venv\Scripts\python.exe main.py info --config configs/default.json
-   ```
-
-## 5. Hardware Requirements
-
-- **Recommended Development Target:** 10+ logical CPU cores, 16 GB RAM, NVIDIA GPU with 6 GB VRAM (e.g., RTX 3050 6 GB), CUDA 12.x+, and ~5 GB free disk space for PyTorch + local checkpoints.
-- **CPU / Low-Memory Fallback:** Supported via `configs/lightweight.json` and `configs/smoke_test.json` with automatic CUDA detection and CPU fallback.
-
-## 6. Training Instructions
-
-See [docs/TRAINING.md](docs/TRAINING.md) for detailed training workflows. Quick start using the included example corpus (`data/examples/corpus.txt`):
+## 3. Installation Guide (Windows / Offline)
 
 ```powershell
-# 1. Train custom byte-level BPE tokenizer
-.\.venv\Scripts\python.exe main.py train-tokenizer --config configs/smoke_test.json --dataset data/examples/corpus.txt
-
-# 2. Train language model (next-token prediction)
-.\.venv\Scripts\python.exe main.py train-language --config configs/smoke_test.json --dataset data/examples/corpus.txt
-
-# 3. Train decision head independently
-.\.venv\Scripts\python.exe main.py train-decision --config configs/smoke_test.json --checkpoint checkpoints/language_latest.pt
-
-# 4. Evaluate language perplexity, held-out decision accuracy, and simulated episodes
-.\.venv\Scripts\python.exe main.py evaluate --config configs/smoke_test.json --dataset data/examples/corpus.txt
+git clone https://github.com/vedhavyasdavuluri0807/VEDH-AI.git
+cd VEDH-AI
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu126
+.\.venv\Scripts\python.exe -m pip install numpy pytest
+.\.venv\Scripts\python.exe main.py info --config configs/default.json
 ```
 
-## 7. CLI Commands
+## 4. Configuration Profiles
 
-| Command | Purpose |
-| --- | --- |
-| `python main.py info` | Inspect OS, CPU, RAM, disk, PyTorch, CUDA, and exact parameter counts. |
-| `python main.py train-tokenizer` | Train byte-level BPE tokenizer from local `.txt` or `.jsonl` files. |
-| `python main.py train-language` | Train decoder-only Transformer with validation split and checkpointing. |
-| `python main.py train-decision` | Train decision head on supervised trajectories and evaluate held-out scenarios. |
-| `python main.py generate` | Sample text autoregressively (`--temperature`, `--top-k`, `--top-p`). |
-| `python main.py chat` | Offline chat loop (prints explicit warnings if model is untrained/under-trained). |
-| `python main.py simulate` | Run autonomous decision episodes in `SimulatedEnvironment` and log to SQLite. |
-| `python main.py evaluate` | Run language, held-out decision, and simulated baseline evaluations. |
-
-## 8. Configuration Guide
-
-| Profile | Path | Vocab | Embed Dim | Layers | Heads | Context | Actual Trainable Params |
+| Profile | Config Path | Vocab | Embed | Layers | Heads | Context | Actual Trainable Params |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Smoke Test | `configs/smoke_test.json` | 512 | 64 | 2 | 4 | 64 | 140,551 |
 | Lightweight | `configs/lightweight.json` | 2,048 | 128 | 4 | 4 | 256 | 1,101,319 |
-| Default (`VEDH-10M`) | `configs/default.json` | 4,096 | 256 | 8 | 8 | 512 | 7,547,911 |
+| Default (`VEDH-7.5M`) | `configs/default.json` | 4,096 | 256 | 8 | 8 | 512 | 7,547,911 |
 
-Parameter counts above are exact unique parameter totals measured with `weight_tying=true` (without artificial inflation).
+## 5. CLI Commands
 
-## 9. Dataset Licensing Requirements
+| Command | Description |
+| --- | --- |
+| `python main.py info` | Inspect hardware, PyTorch/CUDA, and exact parameter count. |
+| `python main.py prepare-dataset` | Clean, deduplicate, split (`train`/`val`/`test`), and hash local `.txt`/`.jsonl`/`.csv`/`.md` corpora. |
+| `python main.py verify-dataset` | Verify prepared `manifest.json` SHA-256 checksums and zero split overlap. |
+| `python main.py train-tokenizer` | Train BPE tokenizer strictly on the training partition. |
+| `python main.py benchmark-tokenizer` | Benchmark vocabulary sizes (`1024`, `2048`, `4096`) on held-out validation text. |
+| `python main.py train-language` | Train `VEDH-7.5M` with `--max-steps`, `--max-tokens`, `--max-duration`, `--resume`, and `--dashboard`. |
+| `python main.py train-decision` | Train decision head with `--backbone-mode frozen\|joint\|reduced_lr`. |
+| `python main.py compare-decision` | Compare `frozen`, `joint`, and `reduced_lr` on accuracy, simulation, and language val loss. |
+| `python main.py benchmark-hardware` | Benchmark VRAM, throughput, and stability across batch sizes and context lengths. |
+| `python main.py dashboard` | Render the latest real training metrics from `logs/language_metrics.json`. |
+| `python main.py generate` / `chat` | Sample text or run offline chat (warns if untrained or under-trained). |
+| `python main.py simulate` / `evaluate` | Run isolated environment episodes (with SQLite memory) and full evaluation. |
 
-- Only train on corpora you own or datasets with compatible open licenses (e.g., CC0, MIT, Apache-2.0, public domain) and retain attribution/license notices.
-- Do not commit private, copyrighted, or unlicensed datasets (`data/raw/` and `data/processed/` are excluded by `.gitignore`).
-- All files in `data/examples/` are original examples authored for VEDH-AI.
+## 6. Actual Measured Benchmarks (RTX 3050 6 GB, PyTorch `2.14.1+cu126`)
 
-## 10. Model Limitations
+### Hardware Readiness (`VEDH-7.5M`, 7,547,911 params, CUDA FP16)
 
-- Phase 1 establishes architecture, tooling, and small-scale verification only; **no large-scale pretraining has been performed yet**.
-- Untrained or smoke-test checkpoints produce incoherent language output (`chat` warns explicitly when `language_trained` is false or steps < 200).
-- Decision-head training in Phase 1 uses synthetic trajectories across controlled state machines; sequential multi-step episode completion remains sensitive to single-step misclassifications.
-- SQLite `EpisodicMemory` records interaction history only (`modifies_weights=False`) and does not update neural parameters.
+| Batch Size | Context | Tokens/Step | Mean Step (ms) | Throughput (tok/s) | Peak GPU VRAM (MB) | Est. 50M Tokens |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 128 | 512 | 27.03 | 18,943.6 | 213.19 | 0.733 h |
+| 8 | 128 | 1,024 | 26.88 | 38,088.2 | 308.14 | 0.365 h |
+| 16 | 128 | 2,048 | 36.78 | 55,675.8 | 499.91 | 0.249 h |
+| 4 | 256 | 1,024 | 27.60 | 37,100.1 | 365.89 | 0.374 h |
+| 8 | 256 | 2,048 | 49.29 | 41,546.2 | 616.41 | 0.334 h |
+| 16 | 256 | 4,096 | 85.81 | 47,734.7 | 1,102.21 | 0.291 h |
+| 4 | 512 | 2,048 | 68.27 | 29,999.2 | 841.91 | 0.463 h |
+| 8 | 512 | 4,096 | 128.29 | 31,928.1 | 1,551.71 | 0.435 h |
+| 16 | 512 | 8,192 | 247.02 | 33,163.7 | 2,983.30 | 0.419 h |
+
+Recommended safe config for Windows RTX 3050 6 GB: `context_length=512`, `batch_size=8` (with `gradient_accumulation_steps=4`, `1,551.71 MB` VRAM) or `batch_size=16` (`gradient_accumulation_steps=2`, `2,983.30 MB` VRAM) using `mixed_precision=true`.
+
+### Decision Strategy Comparison (`VEDH-7.5M`, 25 epochs, 12 train / 6 held-out scenarios)
+
+| Backbone Mode | Train Acc | Held-Out Decision Acc | Sim Task Success | LM Val Loss Before -> After |
+| --- | ---: | ---: | ---: | ---: |
+| `frozen` | 98.68% | 75.00% | 50.00% (`3/6`) | `6.3292 -> 6.3292` (`+0.0000`) |
+| `joint` | 100.00% | 90.62% | 66.67% (`4/6`) | `6.3292 -> 6.7882` (`+0.4589`) |
+| `reduced_lr` | 100.00% | 84.38% | 33.33% (`2/6`) | `6.3292 -> 6.5806` (`+0.2513`) |
+
+## 7. Dataset Licensing & Limitations
+
+- Only train on locally owned or permissively licensed datasets (`data/raw/` and `data/processed/` are gitignored).
+- `data/examples/` is a small original demonstration corpus (`dataset_tier: "demonstration"`), not a production pretraining dataset.
+- SQLite `EpisodicMemory` (`modifies_weights=False`) logs history only and does not update neural weights.
 - VEDH-AI makes no claims of consciousness, AGI, or human-level intelligence.
 
-## 11. Actual Benchmark Results (Phase 1 Smoke Verification)
+## 8. License
 
-Measured on the local Windows machine (`Intel64 Family 6 Model 183 Stepping 1`, 16 logical cores, 15.77 GiB RAM, `NVIDIA GeForce RTX 3050` 6.0 GB VRAM, Python `3.12.10`, PyTorch `2.14.1+cu126`, CUDA `12.6`) using `configs/smoke_test.json` (`140,551` parameters) and `data/examples/corpus.txt` (25 documents: 20 train / 5 val):
-
-- **Language Smoke Training (40 steps, CUDA):**
-  - Initial train loss: `6.247714` -> Final train loss: `5.38137`
-  - Validation loss: `5.627304` (Perplexity: `277.9119`)
-  - Peak GPU memory allocated: `23.32 MB`
-- **Decision Head Training (25 epochs, 44 train examples / 16 held-out examples):**
-  - Initial train loss: `1.092378` -> Final train loss: `0.083407`
-  - Train classification accuracy: `95.45%` (`0.9545`)
-  - Held-out classification accuracy: `75.00%` (`0.75`) vs Random baseline `37.50%` (`0.375`) and Rule baseline `68.75%` (`0.6875`)
-- **Held-Out Simulated Episodes (3 unseen scenarios):**
-  - Neural `DecisionEngine` episode success rate: `33.33%` (`1/3`, avg reward `-0.3833`, avg steps `7.0`)
-  - Random baseline episode success rate: `0.00%` (`0/3`)
-  - Rule-based baseline episode success rate: `0.00%` (`0/3`)
-- **Automated Test Suite (`pytest -v`):** `10 passed` (`10/10`).
-
-## 12. Contribution Guidelines
-
-1. Fork or branch from `feature/neural-foundation`.
-2. Keep changes modular, well-typed, and strictly offline-compatible (no external AI APIs or pretrained weights).
-3. Add or update `pytest` coverage in `tests/` and verify all tests pass before opening a pull request.
-4. Report only directly observed metrics and hardware details.
-
-## 13. License
-
-Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) for the full license text.
+Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE).
