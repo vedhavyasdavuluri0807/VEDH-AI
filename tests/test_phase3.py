@@ -166,6 +166,7 @@ def test_token_budget_recovery_compatibility_and_language_eval(tmp_path: Path) -
         tokenizer_path=tok_path,
         dataset_path=prep_report.manifest_path,
         output_path=tmp_path / "logs" / "lang_eval.json",
+        include_test_split=True,
     )
     assert "val_perplexity" in eval_report["perplexity"]
     assert "test_perplexity" in eval_report["perplexity"]
@@ -178,4 +179,45 @@ def test_expanded_decision_scenarios_isolated() -> None:
     iso = check_scenario_isolation(TRAIN_SCENARIOS, HELD_OUT_SCENARIOS)
     assert iso["isolated"] is True
     assert iso["max_jaccard_similarity"] < 0.65
+
+
+def test_cumulative_vs_additional_budget_and_lr_realignment(tmp_path: Path) -> None:
+    cfg = VEDHConfig.from_json("configs/smoke_test.json")
+    cfg.training.checkpoint_dir = str(tmp_path / "ckpts")
+    cfg.training.log_dir = str(tmp_path / "logs")
+    cfg.training.eval_interval = 10
+    cfg.training.log_interval = 5
+
+    out_dir = tmp_path / "processed"
+    prep_report = prepare_dataset(
+        "data/examples/demo_corpus",
+        out_dir,
+        prep_config=PreparationConfig(dataset_tier="demonstration", streaming_mode=False),
+    )
+    tok_path = tmp_path / "ckpts" / "tokenizer.json"
+    train_tokenizer_from_config(cfg, prep_report.manifest_path, output_path=tok_path)
+
+    ckpt_path = tmp_path / "ckpts" / "pilot_stage.pt"
+    r1 = train_language_model(
+        config=cfg,
+        dataset_path=prep_report.manifest_path,
+        tokenizer_path=tok_path,
+        max_tokens_override=1200,
+        output_checkpoint=ckpt_path,
+        save_initial=True,
+    )
+    assert (tmp_path / "ckpts" / "language_init.pt").exists()
+    assert r1.tokens_processed >= 1200
+
+    # Resume with additional_tokens_override (adds onto cumulative tokens)
+    r2 = train_language_model(
+        config=cfg,
+        dataset_path=prep_report.manifest_path,
+        tokenizer_path=tok_path,
+        resume_from=ckpt_path,
+        additional_tokens_override=1000,
+        output_checkpoint=ckpt_path,
+    )
+    assert r2.tokens_processed >= r1.tokens_processed + 1000
+    assert r2.steps_completed > r1.steps_completed
 

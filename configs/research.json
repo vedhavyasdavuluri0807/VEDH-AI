@@ -44,8 +44,8 @@
     "val_split": 0.1,
     "mixed_precision": true,
     "device": "cuda",
-    "checkpoint_dir": "checkpoints",
-    "log_dir": "logs"
+    "checkpoint_dir": "checkpoints/production",
+    "log_dir": "logs/production"
   },
   "decision": {
     "actions": ["OBSERVE", "ANALYZE", "PLAN", "RESPOND", "ASK", "WAIT", "STOP"],

@@ -23,14 +23,34 @@ from vedh.tokenizer import ByteLevelBPETokenizer
 
 EVALUATION_PROMPTS: List[Dict[str, str]] = [
     {
-        "id": "sc_1",
+        "id": "pilot_1",
         "category": "sentence_completion",
-        "prompt": "When the local model finishes loading its weights, it begins",
+        "prompt": "The sun is",
     },
     {
-        "id": "sc_2",
+        "id": "pilot_2",
+        "category": "simple_factual",
+        "prompt": "India is a country",
+    },
+    {
+        "id": "pilot_3",
+        "category": "simple_factual",
+        "prompt": "Water is important because",
+    },
+    {
+        "id": "pilot_4",
         "category": "sentence_completion",
-        "prompt": "Careful validation ensures that training progress is measured",
+        "prompt": "A computer is",
+    },
+    {
+        "id": "pilot_5",
+        "category": "short_story",
+        "prompt": "Once upon a time",
+    },
+    {
+        "id": "pilot_6",
+        "category": "simple_factual",
+        "prompt": "The Earth moves around",
     },
     {
         "id": "gr_1",
@@ -41,26 +61,6 @@ EVALUATION_PROMPTS: List[Dict[str, str]] = [
         "id": "gr_2",
         "category": "basic_grammar",
         "prompt": "Although the morning was cold, the engineers",
-    },
-    {
-        "id": "st_1",
-        "category": "short_story",
-        "prompt": "Once upon a time, a small silver lantern sat beside the harbor.",
-    },
-    {
-        "id": "st_2",
-        "category": "short_story",
-        "prompt": "Maya opened the dusty notebook and found a map drawn in blue ink.",
-    },
-    {
-        "id": "fq_1",
-        "category": "simple_factual",
-        "prompt": "Question: How many hours are in one day? Answer:",
-    },
-    {
-        "id": "fq_2",
-        "category": "simple_factual",
-        "prompt": "Question: What freezes into ice when cooled below zero degrees Celsius? Answer:",
     },
 ]
 
@@ -146,6 +146,7 @@ def evaluate_language_suite(
     top_p: float = 0.9,
     seed: int = 42,
     device: Optional[str | torch.device] = None,
+    include_test_split: bool = False,
 ) -> Dict[str, Any]:
     """Run reproducible language evaluation: val/test perplexity, diversity, repetition, samples."""
     random.seed(seed)
@@ -202,15 +203,16 @@ def evaluate_language_suite(
         perplexity_metrics["val_perplexity"] = round(compute_perplexity(val_loss), 4)
         perplexity_metrics["val_sequences"] = ds_stats["val_sequences"]
 
-        test_loader = _build_test_loader_if_available(
-            dataset_path, tokenizer, config.model.context_length, batch_size
-        )
-        if test_loader is not None:
-            test_loss = evaluate_language_loss(
-                model, test_loader, target_device, tokenizer.pad_id, use_amp
+        if include_test_split:
+            test_loader = _build_test_loader_if_available(
+                dataset_path, tokenizer, config.model.context_length, batch_size
             )
-            perplexity_metrics["test_loss"] = round(test_loss, 6)
-            perplexity_metrics["test_perplexity"] = round(compute_perplexity(test_loss), 4)
+            if test_loader is not None:
+                test_loss = evaluate_language_loss(
+                    model, test_loader, target_device, tokenizer.pad_id, use_amp
+                )
+                perplexity_metrics["test_loss"] = round(test_loss, 6)
+                perplexity_metrics["test_perplexity"] = round(compute_perplexity(test_loss), 4)
 
     return {
         "generation_settings": {
@@ -231,6 +233,7 @@ def evaluate_checkpoint_language_suite(
     tokenizer_path: str | Path,
     dataset_path: Optional[str | Path] = None,
     output_path: Optional[str | Path] = None,
+    include_test_split: bool = False,
 ) -> Dict[str, Any]:
     """Load checkpoint + tokenizer and execute the full language evaluation suite."""
     tokenizer = ByteLevelBPETokenizer.load(tokenizer_path)
@@ -244,6 +247,7 @@ def evaluate_checkpoint_language_suite(
         config=cfg,
         dataset_path=dataset_path,
         device=device,
+        include_test_split=include_test_split,
     )
     report["checkpoint"] = str(checkpoint_path)
     report["language_trained"] = bool(payload.get("language_trained", False))

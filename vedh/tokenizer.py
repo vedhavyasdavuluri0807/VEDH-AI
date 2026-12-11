@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import json
 import re
 from collections import Counter
@@ -14,7 +15,7 @@ from vedh.config import TokenizerConfig
 # Pre-tokenization pattern: splits contractions, words with optional leading space,
 # numbers, punctuation runs, and whitespace runs while preserving exact spacing.
 PRETOKEN_PATTERN = re.compile(
-    r"""'s|'t|'re|'ve|'m|'ll|'d| ?[^\W\d_]+| ?\d+| ?[^\s\w]+|\s+(?!\S)|\s+""",
+    r"""'s|'t|'re|'ve|'m|'ll|'d| ?[^\W\d_]+| ?\d+| ?(?:[^\s\w]|_)+|\s+(?!\S)|\s+""",
     re.UNICODE,
 )
 
@@ -175,15 +176,25 @@ class ByteLevelBPETokenizer:
                     pair_to_words[pair] = set()
                 pair_to_words[pair].add(wid)
 
-        while len(self.token_to_id) < target_vocab_size:
+        pair_heap: List[Tuple[int, Tuple[str, str]]] = [
+            (-cnt, pair) for pair, cnt in pair_counts.items() if cnt >= min_freq
+        ]
+        heapq.heapify(pair_heap)
+
+        while len(self.token_to_id) < target_vocab_size and pair_heap:
             best_pair: Optional[Tuple[str, str]] = None
             best_freq = 0
-            for pair, cnt in pair_counts.items():
-                if cnt <= 0:
+            while pair_heap:
+                neg_cnt, cand = heapq.heappop(pair_heap)
+                cur_cnt = pair_counts.get(cand, 0)
+                if cur_cnt <= 0 or cur_cnt < min_freq:
                     continue
-                if cnt > best_freq or (cnt == best_freq and best_pair is not None and pair < best_pair):
-                    best_freq = cnt
-                    best_pair = pair
+                if cur_cnt == -neg_cnt:
+                    best_pair = cand
+                    best_freq = cur_cnt
+                    break
+                # Stale heap entry with changed frequency: re-insert current count
+                heapq.heappush(pair_heap, (-cur_cnt, cand))
 
             if best_pair is None or best_freq < min_freq:
                 break
@@ -199,6 +210,7 @@ class ByteLevelBPETokenizer:
 
             affected_wids = list(pair_to_words.pop(best_pair, ()))
             pair_counts.pop(best_pair, None)
+            touched_pairs: set[Tuple[str, str]] = set()
 
             for wid in affected_wids:
                 old_word = words[wid]
@@ -209,6 +221,8 @@ class ByteLevelBPETokenizer:
                         pair_counts[old_pair] -= freq
                         if pair_counts[old_pair] <= 0:
                             pair_counts.pop(old_pair, None)
+                        else:
+                            touched_pairs.add(old_pair)
                         wset = pair_to_words.get(old_pair)
                         if wset is not None:
                             wset.discard(wid)
@@ -218,9 +232,15 @@ class ByteLevelBPETokenizer:
                 for i in range(len(new_word) - 1):
                     new_pair = (new_word[i], new_word[i + 1])
                     pair_counts[new_pair] += freq
+                    touched_pairs.add(new_pair)
                     if new_pair not in pair_to_words:
                         pair_to_words[new_pair] = set()
                     pair_to_words[new_pair].add(wid)
+
+            for tp in touched_pairs:
+                cnt = pair_counts.get(tp, 0)
+                if cnt >= min_freq:
+                    heapq.heappush(pair_heap, (-cnt, tp))
 
         self.config.vocab_size = len(self.token_to_id)
         self.trained = True

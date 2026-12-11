@@ -47,6 +47,7 @@ def test_tokenizer_unicode_and_special_tokens() -> None:
         "नमस्ते भारत",
         "α + β = γ 🚀",
         "Line1\nLine2\tTabbed",
+        "snake_case_and_dunder__init__",
     ]
     for text in unicode_samples:
         ids = tok.encode(text, add_bos=False, add_eos=False)

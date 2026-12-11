@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import shutil
+import socket
+import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -39,6 +42,14 @@ class DatasetSource:
 
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(65536):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _sha1_file(path: Path) -> str:
+    h = hashlib.sha1()
     with path.open("rb") as f:
         while chunk := f.read(65536):
             h.update(chunk)
@@ -124,6 +135,7 @@ class DatasetManager:
         source_id: str,
         approved: bool = False,
         expected_sha256: Optional[str] = None,
+        expected_sha1: Optional[str] = None,
         timeout_sec: int = 30,
     ) -> Dict[str, Any]:
         """Download an approved remote dataset with resumable HTTP Range support and SHA-256 verification."""
@@ -167,25 +179,47 @@ class DatasetManager:
                 )
                 continue
 
-            existing_bytes = part.stat().st_size if part.exists() else 0
-            headers = {"User-Agent": "VEDH-AI-DatasetManager/0.2"}
-            if existing_bytes > 0:
-                headers["Range"] = f"bytes={existing_bytes}-"
+            max_retries = 8
+            for attempt in range(max_retries):
+                existing_bytes = part.stat().st_size if part.exists() else 0
+                headers = {"User-Agent": "VEDH-AI-DatasetManager/0.3"}
+                if existing_bytes > 0:
+                    headers["Range"] = f"bytes={existing_bytes}-"
 
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-                status = getattr(resp, "status", 200)
-                mode = "ab" if (existing_bytes > 0 and status == 206) else "wb"
-                with part.open(mode) as out_f:
-                    while chunk := resp.read(1024 * 256):
-                        out_f.write(chunk)
+                req = urllib.request.Request(url, headers=headers)
+                try:
+                    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                        status = getattr(resp, "status", 200)
+                        mode = "ab" if (existing_bytes > 0 and status == 206) else "wb"
+                        with part.open(mode) as out_f:
+                            while chunk := resp.read(1024 * 256):
+                                out_f.write(chunk)
+                                out_f.flush()
+                    break
+                except (
+                    TimeoutError,
+                    socket.timeout,
+                    urllib.error.URLError,
+                    http.client.IncompleteRead,
+                    ConnectionResetError,
+                ) as exc:
+                    if attempt == max_retries - 1:
+                        raise RuntimeError(
+                            f"Download failed after {max_retries} resumable attempts for '{url}': {exc}"
+                        ) from exc
+                    continue
 
             part.replace(dest)
             sha = _sha256_file(dest)
+            sha1 = _sha1_file(dest)
             check_hash = expected_sha256 or src.sha256
             if check_hash and len(src.urls) == 1 and sha.lower() != check_hash.lower():
                 raise ValueError(
                     f"SHA-256 mismatch for '{dest}': expected {check_hash}, got {sha}"
+                )
+            if expected_sha1 and len(src.urls) == 1 and sha1.lower() != expected_sha1.lower():
+                raise ValueError(
+                    f"SHA-1 mismatch for '{dest}': expected {expected_sha1}, got {sha1}"
                 )
 
             downloaded_files.append(
@@ -194,6 +228,7 @@ class DatasetManager:
                     "path": str(dest),
                     "bytes": dest.stat().st_size,
                     "sha256": sha,
+                    "sha1": sha1,
                     "cached": False,
                 }
             )

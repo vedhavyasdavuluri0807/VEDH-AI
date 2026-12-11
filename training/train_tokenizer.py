@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
 import torch
 
@@ -56,6 +56,14 @@ def verify_tokenizer_checkpoint_compatibility(
     }
 
 
+def _stream_jsonl_texts(path: Path) -> Iterator[str]:
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            stripped = line.strip()
+            if stripped:
+                yield json.loads(stripped)["text"]
+
+
 def train_tokenizer_from_config(
     config: VEDHConfig,
     dataset_path: str | Path,
@@ -69,9 +77,11 @@ def train_tokenizer_from_config(
 
     if target.is_file() and target.name == "manifest.json":
         manifest = json.loads(target.read_text(encoding="utf-8"))
-        train_docs = load_documents_from_path(manifest["splits"]["train"]["path"])
+        train_jsonl = Path(manifest["splits"]["train"]["path"])
+        train_iter = _stream_jsonl_texts(train_jsonl)
+        train_doc_count = int(manifest["splits"]["train"]["documents"])
         if "val" in manifest.get("splits", {}):
-            eval_docs = load_documents_from_path(manifest["splits"]["val"]["path"])
+            eval_docs = list(_stream_jsonl_texts(Path(manifest["splits"]["val"]["path"])))
     else:
         all_docs = load_documents_from_path(target)
         if train_only and len(all_docs) >= 2:
@@ -80,11 +90,13 @@ def train_tokenizer_from_config(
             )
         else:
             train_docs = all_docs
+        train_iter = iter(train_docs)
+        train_doc_count = len(train_docs)
 
     tokenizer = ByteLevelBPETokenizer(config.tokenizer)
     t0 = time.perf_counter()
     stats = tokenizer.train(
-        texts=train_docs,
+        texts=train_iter,
         vocab_size=config.tokenizer.vocab_size,
         min_frequency=config.tokenizer.min_frequency,
         max_documents=max_documents,
@@ -108,7 +120,7 @@ def train_tokenizer_from_config(
         "dataset_path": str(dataset_path),
         "tokenizer_path": str(save_path),
         "train_only_isolated": train_only,
-        "train_documents": len(train_docs),
+        "train_documents": train_doc_count,
         "held_out_eval_documents": len(eval_docs),
         "train_seconds": train_seconds,
         **stats,

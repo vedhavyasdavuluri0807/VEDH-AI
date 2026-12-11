@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import bz2
 import csv
+import ctypes
 import hashlib
+import html
 import json
+import os
 import random
 import re
 import time
@@ -36,7 +39,7 @@ class PreparationConfig:
     min_words: int = 4
     min_alpha_ratio: float = 0.45
     near_dup_threshold: float = 0.85
-    near_dup_window: int = 2000
+    near_dup_window: int = 500
     unicode_normalization: str = "NFC"
     dataset_tier: str = "demonstration"  # "demonstration" or "production"
     license_name: str = "Apache-2.0"
@@ -82,6 +85,7 @@ class DatasetPreparationReport:
     language: str
     streaming_mode: bool
     raw_documents: int
+    skipped_non_article_or_redirect: int
     empty_removed: int
     quality_filtered: int
     exact_duplicates_removed: int
@@ -92,10 +96,46 @@ class DatasetPreparationReport:
     test_documents: int
     total_chars: int
     total_words: int
+    unique_words: int
+    peak_ram_mb: float
+    output_disk_mb: float
     token_counts: Dict[str, int] = field(default_factory=dict)
     script_distribution: Dict[str, int] = field(default_factory=dict)
     format_distribution: Dict[str, int] = field(default_factory=dict)
+    sample_articles: List[Dict[str, Any]] = field(default_factory=list)
     elapsed_seconds: float = 0.0
+
+
+def _get_process_rss_mb() -> float:
+    """Measure current process RSS memory in MiB without external packages."""
+    if os.name == "nt":
+        class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("cb", ctypes.c_ulong),
+                ("PageFaultCount", ctypes.c_ulong),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        pmc = PROCESS_MEMORY_COUNTERS()
+        pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+        handle = ctypes.windll.kernel32.GetCurrentProcess()
+        if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+            return round(pmc.WorkingSetSize / (1024 ** 2), 2)
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return round(int(line.split()[1]) / 1024.0, 2)
+    except OSError:
+        pass
+    return 0.0
 
 
 def _sha256_text(text: str) -> str:
@@ -134,13 +174,87 @@ def _strip_markdown_frontmatter(text: str) -> str:
     return text
 
 
+def _strip_nested_braces(text: str) -> str:
+    """Remove nested {{templates}} and {|tables|} cleanly using brace depth tracking."""
+    out: List[str] = []
+    depth_template = 0
+    depth_table = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        two = text[i : i + 2]
+        if two == "{|":
+            depth_table += 1
+            i += 2
+            continue
+        if two == "|}" and depth_table > 0:
+            depth_table -= 1
+            i += 2
+            continue
+        if two == "{{":
+            depth_template += 1
+            i += 2
+            continue
+        if two == "}}" and depth_template > 0:
+            depth_template -= 1
+            i += 2
+            continue
+        if depth_template == 0 and depth_table == 0:
+            out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_REF_TAG_RE = re.compile(r"<ref\b[^>]*>.*?</ref>|<ref\b[^>]*/>", re.DOTALL | re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_FILE_LINK_RE = re.compile(
+    r"\[\[(?:File|Image|Category|Media|Special|Wikipedia|Template|Help|Portal|Module):[^\]]*\]\]",
+    re.IGNORECASE,
+)
+_EXT_LINK_RE = re.compile(r"\[https?://[^\s\]]+\s*([^\]]*)\]")
+_WIKI_LINK_RE = re.compile(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]")
+_HEADING_RE = re.compile(r"^=+\s*(.*?)\s*=+$", re.MULTILINE)
+_NON_PROSE_SECTIONS_RE = re.compile(
+    r"\n==+\s*(?:References|External links|See also|Related pages|Other websites|Sources|Notes)\s*==+.*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 def _clean_mediawiki_markup(text: str) -> str:
-    """Strip basic MediaWiki templates, links, and XML tags into clean prose."""
-    text = re.sub(r"\{\{[^{}]*\}\}", " ", text)
-    text = re.sub(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]", r"\1", text)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"={2,}\s*(.*?)\s*={2,}", r"\n\1\n", text)
-    return text
+    """Clean MediaWiki XML article markup into plain prose."""
+    if not text:
+        return ""
+    stripped_start = text.lstrip()
+    if stripped_start.lower().startswith("#redirect"):
+        return ""
+    text = html.unescape(text)
+    text = _HTML_COMMENT_RE.sub(" ", text)
+    text = _REF_TAG_RE.sub(" ", text)
+    text = _NON_PROSE_SECTIONS_RE.sub("", text)
+    text = _strip_nested_braces(text)
+    # Run twice for nested File/Image links containing inner [[links]]
+    text = _FILE_LINK_RE.sub(" ", text)
+    text = _FILE_LINK_RE.sub(" ", text)
+    text = _EXT_LINK_RE.sub(r"\1", text)
+    text = _WIKI_LINK_RE.sub(r"\1", text)
+    text = _HTML_TAG_RE.sub(" ", text)
+    text = text.replace("'''", "").replace("''", "")
+    text = _HEADING_RE.sub(r"\1", text)
+    # Remove remaining wiki list/table line markers
+    cleaned_lines: List[str] = []
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not s:
+            cleaned_lines.append("")
+            continue
+        if s.startswith(("|-", "|+", "!", "|", "__")):
+            continue
+        if s.startswith(("*", "#", ":", ";")):
+            s = s.lstrip("*#:; ").strip()
+        if s:
+            cleaned_lines.append(s)
+    return "\n".join(cleaned_lines)
 
 
 def detect_script_hint(text: str) -> str:
@@ -243,9 +357,13 @@ def _resolve_input_files(input_path: str | Path) -> List[Path]:
 def stream_raw_documents(
     input_path: str | Path,
     default_language: str = "en",
+    counters: Optional[Dict[str, int]] = None,
 ) -> Iterator[RawDocument]:
     """Stream documents one-by-one from disk without loading full corpora into RAM."""
     files = _resolve_input_files(input_path)
+    if counters is not None:
+        counters.setdefault("skipped_non_article_or_redirect", 0)
+        counters.setdefault("raw_pages_seen", 0)
 
     for file_path in files:
         lower_name = file_path.name.lower()
@@ -254,26 +372,52 @@ def stream_raw_documents(
         if lower_name.endswith(".xml.bz2"):
             with bz2.open(file_path, "rb") as stream:
                 idx = 0
-                for _, elem in ET.iterparse(stream, events=("end",)):
+                root: Optional[ET.Element] = None
+                for event, elem in ET.iterparse(stream, events=("start", "end")):
+                    if root is None and event == "start":
+                        root = elem
+                        continue
+                    if event != "end":
+                        continue
                     tag = elem.tag.rsplit("}", 1)[-1]
                     if tag == "page":
+                        if counters is not None:
+                            counters["raw_pages_seen"] += 1
                         ns_elem = elem.find("{*}ns")
-                        if ns_elem is None or (ns_elem.text or "").strip() == "0":
-                            text_elem = elem.find(".//{*}revision/{*}text")
-                            title_elem = elem.find("{*}title")
-                            if text_elem is not None and text_elem.text:
-                                idx += 1
-                                title = (title_elem.text or "").strip() if title_elem is not None else ""
-                                body = _clean_mediawiki_markup(text_elem.text)
-                                combined = f"{title}\n{body}".strip() if title else body
-                                yield RawDocument(
-                                    text=combined,
-                                    source_file=str(file_path),
-                                    source_format="xml.bz2",
-                                    source_record_id=f"page_{idx}",
-                                    language=default_language,
-                                )
+                        redirect_elem = elem.find("{*}redirect")
+                        if (ns_elem is not None and (ns_elem.text or "").strip() != "0") or redirect_elem is not None:
+                            if counters is not None:
+                                counters["skipped_non_article_or_redirect"] += 1
+                            elem.clear()
+                            if root is not None:
+                                root.clear()
+                            continue
+
+                        text_elem = elem.find(".//{*}revision/{*}text")
+                        title_elem = elem.find("{*}title")
+                        raw_wiki = text_elem.text if text_elem is not None else ""
+                        if not raw_wiki or raw_wiki.lstrip().lower().startswith("#redirect"):
+                            if counters is not None:
+                                counters["skipped_non_article_or_redirect"] += 1
+                            elem.clear()
+                            if root is not None:
+                                root.clear()
+                            continue
+
+                        idx += 1
+                        title = (title_elem.text or "").strip() if title_elem is not None else ""
+                        body = _clean_mediawiki_markup(raw_wiki)
+                        combined = f"{title}\n{body}".strip() if (title and body) else body
+                        yield RawDocument(
+                            text=combined,
+                            source_file=str(file_path),
+                            source_format="xml.bz2",
+                            source_record_id=f"page_{idx}",
+                            language=default_language,
+                        )
                         elem.clear()
+                        if root is not None:
+                            root.clear()
         elif ext == ".bz2":
             with bz2.open(file_path, "rt", encoding="utf-8", errors="replace") as f:
                 buf: List[str] = []
@@ -302,8 +446,6 @@ def stream_raw_documents(
                         language=default_language,
                     )
         elif ext == ".txt":
-            # Stream paragraph blocks separated by blank lines; if single-line file without blank lines,
-            # emit line-by-line after scanning up to a bounded buffer.
             with file_path.open("r", encoding="utf-8") as f:
                 buf = []
                 idx = 0
@@ -420,11 +562,7 @@ def prepare_dataset(
     prep_config: Optional[PreparationConfig] = None,
     tokenizer: Optional[ByteLevelBPETokenizer] = None,
 ) -> DatasetPreparationReport:
-    """Clean, deduplicate, filter, split (train/val/test), and serialize a local dataset.
-
-    When `prep_config.streaming_mode=True`, streams documents directly to split JSONL files
-    without retaining the full corpus in memory.
-    """
+    """Clean, deduplicate, filter, split (train/val/test), and serialize a local dataset."""
     cfg = prep_config or PreparationConfig()
     cfg.validate()
     t0 = time.perf_counter()
@@ -442,6 +580,7 @@ def prepare_dataset(
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
+    stream_counters: Dict[str, int] = {"skipped_non_article_or_redirect": 0, "raw_pages_seen": 0}
     raw_count = 0
     empty_removed = 0
     quality_filtered = 0
@@ -450,7 +589,11 @@ def prepare_dataset(
 
     seen_hashes: set[int] = set()
     seen_fps: set[int] = set()
-    recent_shingles: Deque[set[str]] = deque(maxlen=cfg.near_dup_window)
+    # LSH-indexed recent shingle window for O(1) near-duplicate lookup
+    recent_shingles: Dict[int, set[str]] = {}
+    recent_order: Deque[Tuple[int, List[int]]] = deque()
+    lsh_buckets: Dict[int, set[int]] = {}
+    unique_word_hashes: set[int] = set()
 
     script_dist: Dict[str, int] = {}
     format_dist: Dict[str, int] = {}
@@ -458,14 +601,21 @@ def prepare_dataset(
     total_words = 0
     token_counts: Dict[str, int] = {"train": 0, "val": 0, "test": 0} if tokenizer else {}
     split_counts: Dict[str, int] = {"train": 0, "val": 0, "test": 0}
+    sample_articles: List[Dict[str, Any]] = []
     total_tokens_acc = 0
+    peak_ram_mb = _get_process_rss_mb()
 
     def _process_stream() -> Iterator[Dict[str, Any]]:
         nonlocal raw_count, empty_removed, quality_filtered, exact_dups, near_dups
-        nonlocal total_chars, total_words, total_tokens_acc
+        nonlocal total_chars, total_words, total_tokens_acc, peak_ram_mb
 
-        for doc in stream_raw_documents(input_path, default_language=cfg.language):
+        for doc in stream_raw_documents(
+            input_path, default_language=cfg.language, counters=stream_counters
+        ):
             raw_count += 1
+            if raw_count % 5000 == 0:
+                peak_ram_mb = max(peak_ram_mb, _get_process_rss_mb())
+
             norm = normalize_text(doc.text, form=cfg.unicode_normalization)
             if not norm:
                 empty_removed += 1
@@ -488,9 +638,23 @@ def prepare_dataset(
 
             shingles = _word_shingles(norm, k=3)
             is_near_dup = False
+            band_keys: List[int] = []
             if len(shingles) >= 4:
-                for prev in recent_shingles:
-                    if _jaccard(shingles, prev) >= cfg.near_dup_threshold:
+                # 4 deterministic minhash-like band keys from sorted shingle hashes
+                sh_hashes = sorted(hash(s) for s in shingles)
+                step_sz = max(1, len(sh_hashes) // 4)
+                band_keys = [
+                    hash((b_idx, sh_hashes[min(len(sh_hashes) - 1, b_idx * step_sz)]))
+                    for b_idx in range(4)
+                ]
+                candidates: set[int] = set()
+                for bk in band_keys:
+                    cset = lsh_buckets.get(bk)
+                    if cset:
+                        candidates.update(cset)
+                for cid in candidates:
+                    prev = recent_shingles.get(cid)
+                    if prev is not None and _jaccard(shingles, prev) >= cfg.near_dup_threshold:
                         is_near_dup = True
                         break
             if is_near_dup:
@@ -500,7 +664,22 @@ def prepare_dataset(
             seen_hashes.add(hash_int)
             seen_fps.add(fp_int)
             if len(shingles) >= 4:
-                recent_shingles.append(shingles)
+                doc_seq = raw_count
+                recent_shingles[doc_seq] = shingles
+                for bk in band_keys:
+                    if bk not in lsh_buckets:
+                        lsh_buckets[bk] = set()
+                    lsh_buckets[bk].add(doc_seq)
+                recent_order.append((doc_seq, band_keys))
+                if len(recent_order) > cfg.near_dup_window:
+                    old_id, old_bks = recent_order.popleft()
+                    recent_shingles.pop(old_id, None)
+                    for obk in old_bks:
+                        bset = lsh_buckets.get(obk)
+                        if bset is not None:
+                            bset.discard(old_id)
+                            if not bset:
+                                lsh_buckets.pop(obk, None)
 
             tok_len = 0
             if tokenizer is not None:
@@ -510,18 +689,22 @@ def prepare_dataset(
                         break
                 total_tokens_acc += tok_len
 
+            words_list = norm.split()
+            for w in words_list:
+                unique_word_hashes.add(hash(w.lower()))
+
             script = detect_script_hint(norm)
             script_dist[script] = script_dist.get(script, 0) + 1
             format_dist[doc.source_format] = format_dist.get(doc.source_format, 0) + 1
             total_chars += len(norm)
-            total_words += len(norm.split())
+            total_words += len(words_list)
 
-            yield {
+            record = {
                 "doc_id": content_hash[:16],
                 "sha256": content_hash,
                 "text": norm,
                 "chars": len(norm),
-                "words": len(norm.split()),
+                "words": len(words_list),
                 "tokens": tok_len if tokenizer is not None else None,
                 "language": doc.language,
                 "script": script,
@@ -530,6 +713,16 @@ def prepare_dataset(
                 "source_format": doc.source_format,
                 "source_record_id": doc.source_record_id,
             }
+            if len(sample_articles) < 3:
+                sample_articles.append(
+                    {
+                        "doc_id": record["doc_id"],
+                        "chars": record["chars"],
+                        "words": record["words"],
+                        "preview": norm[:350],
+                    }
+                )
+            yield record
 
     if cfg.streaming_mode:
         split_handles = {
@@ -583,16 +776,22 @@ def prepare_dataset(
             if tokenizer is not None:
                 token_counts[split_name] = sum(int(r["tokens"] or 0) for r in records)
 
+    peak_ram_mb = max(peak_ram_mb, _get_process_rss_mb())
     split_files: Dict[str, Dict[str, Any]] = {}
+    output_bytes = 0
     for split_name in ("train", "val", "test"):
         spath = out_path / f"{split_name}.jsonl"
+        output_bytes += spath.stat().st_size
         split_files[split_name] = {
             "path": str(spath),
             "documents": split_counts[split_name],
             "sha256": _sha256_file(spath),
         }
 
+    total_raw_seen = max(raw_count, stream_counters.get("raw_pages_seen", 0))
     elapsed_sec = round(time.perf_counter() - t0, 3)
+    output_disk_mb = round(output_bytes / (1024 ** 2), 2)
+
     manifest = {
         "format": "vedh-dataset-manifest-v1",
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -608,7 +807,8 @@ def prepare_dataset(
         },
         "preparation_config": asdict(cfg),
         "statistics": {
-            "raw_documents": raw_count,
+            "raw_documents": total_raw_seen,
+            "skipped_non_article_or_redirect": stream_counters["skipped_non_article_or_redirect"],
             "empty_removed": empty_removed,
             "quality_filtered": quality_filtered,
             "exact_duplicates_removed": exact_dups,
@@ -616,11 +816,15 @@ def prepare_dataset(
             "retained_documents": retained_total,
             "total_chars": total_chars,
             "total_words": total_words,
+            "unique_words": len(unique_word_hashes),
+            "peak_ram_mb": peak_ram_mb,
+            "output_disk_mb": output_disk_mb,
             "token_counts": token_counts if tokenizer is not None else {},
             "script_distribution": script_dist,
             "format_distribution": format_dist,
             "elapsed_seconds": elapsed_sec,
         },
+        "sample_articles": sample_articles,
         "splits": split_files,
     }
     manifest_path = out_path / "manifest.json"
@@ -633,7 +837,8 @@ def prepare_dataset(
         license_name=cfg.license_name,
         language=cfg.language,
         streaming_mode=cfg.streaming_mode,
-        raw_documents=raw_count,
+        raw_documents=total_raw_seen,
+        skipped_non_article_or_redirect=stream_counters["skipped_non_article_or_redirect"],
         empty_removed=empty_removed,
         quality_filtered=quality_filtered,
         exact_duplicates_removed=exact_dups,
@@ -644,9 +849,13 @@ def prepare_dataset(
         test_documents=split_counts["test"],
         total_chars=total_chars,
         total_words=total_words,
+        unique_words=len(unique_word_hashes),
+        peak_ram_mb=peak_ram_mb,
+        output_disk_mb=output_disk_mb,
         token_counts=token_counts if tokenizer is not None else {},
         script_distribution=script_dist,
         format_distribution=format_dist,
+        sample_articles=sample_articles,
         elapsed_seconds=elapsed_sec,
     )
 

@@ -200,6 +200,7 @@ def cmd_eval_language(args: argparse.Namespace) -> int:
         tokenizer_path=tok_path,
         dataset_path=args.dataset,
         output_path=out_path,
+        include_test_split=args.include_test,
     )
     print(json.dumps(report, indent=2))
     return 0
@@ -258,6 +259,7 @@ def cmd_train_language(args: argparse.Namespace) -> int:
         resume_from=args.resume,
         max_steps_override=args.max_steps,
         max_tokens_override=args.max_tokens,
+        additional_tokens_override=args.additional_tokens,
         max_duration_override=args.max_duration,
         output_checkpoint=args.output,
         show_dashboard=args.dashboard,
@@ -598,6 +600,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_leval.add_argument("--checkpoint", default=None, help="Checkpoint path.")
     p_leval.add_argument("--dataset", default="data/processed/demo/manifest.json", help="Dataset or manifest.json.")
     p_leval.add_argument("--output", default=None, help="Output JSON report path.")
+    p_leval.add_argument("--include-test", action="store_true", help="Also evaluate reserved test split.")
     p_leval.set_defaults(func=cmd_eval_language)
 
     p_ver = sub.add_parser("verify-dataset", help="Verify prepared dataset SHA-256 checksums and split isolation.")
@@ -625,7 +628,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_lang.add_argument("--tokenizer", default=None, help="Path to trained tokenizer.json.")
     p_lang.add_argument("--resume", default=None, help="Checkpoint path to resume training from.")
     p_lang.add_argument("--max-steps", type=int, default=None, help="Override configured max training steps.")
-    p_lang.add_argument("--max-tokens", type=int, default=None, help="Stop after processing this many tokens.")
+    p_lang.add_argument("--max-tokens", type=int, default=None, help="Cumulative training token budget.")
+    p_lang.add_argument("--additional-tokens", type=int, default=None, help="Additional tokens to train beyond resumed count.")
     p_lang.add_argument("--max-duration", type=float, default=None, help="Stop after this many seconds.")
     p_lang.add_argument("--output", default=None, help="Output checkpoint path.")
     p_lang.add_argument("--dashboard", action="store_true", help="Render live terminal training dashboard.")

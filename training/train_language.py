@@ -357,11 +357,13 @@ def train_language_model(
     resume_from: Optional[str | Path] = None,
     max_steps_override: Optional[int] = None,
     max_tokens_override: Optional[int] = None,
+    additional_tokens_override: Optional[int] = None,
     max_duration_override: Optional[float] = None,
     output_checkpoint: Optional[str | Path] = None,
     show_dashboard: bool = False,
     interrupt_after_step: Optional[int] = None,
     sample_prompt: str = "VEDH-7.5M",
+    save_initial: bool = True,
 ) -> LanguageTrainingResult:
     """Run reliable local next-token language training with full state restoration."""
     set_seed(config.seed)
@@ -398,7 +400,32 @@ def train_language_model(
     model = VEDHModel(config.model, config.decision).to(device)
     optimizer = _build_adamw_optimizer(model, config)
 
+    start_step = 0
+    tokens_processed = 0
+    epoch = 1
+    batch_in_epoch = 0
+    best_val_loss = float("inf")
+    decision_trained_flag = False
+    resumed_payload: Optional[Dict[str, Any]] = None
+
+    if resume_from is not None:
+        resumed_model, _, resumed_payload = load_checkpoint(resume_from, device=device)
+        model.load_state_dict(resumed_model.state_dict())
+        if resumed_payload.get("optimizer_state_dict") is not None:
+            optimizer.load_state_dict(resumed_payload["optimizer_state_dict"])
+        start_step = int(resumed_payload.get("language_steps", resumed_payload.get("step", 0)))
+        tokens_processed = int(resumed_payload.get("tokens_processed", 0))
+        epoch = int(resumed_payload.get("epoch", 1))
+        batch_in_epoch = int(resumed_payload.get("batch_in_epoch", 0))
+        best_val_loss = float(resumed_payload.get("best_val_loss", float("inf")))
+        decision_trained_flag = bool(resumed_payload.get("decision_trained", False))
+
     max_tokens = max_tokens_override if max_tokens_override is not None else config.training.max_tokens
+    if additional_tokens_override is not None:
+        if additional_tokens_override <= 0:
+            raise ValueError("additional_tokens_override must be positive.")
+        max_tokens = tokens_processed + additional_tokens_override
+
     max_duration = (
         max_duration_override
         if max_duration_override is not None
@@ -408,48 +435,43 @@ def train_language_model(
     grad_accum = config.training.gradient_accumulation_steps
     approx_tokens_per_step = max(1, effective_batch * config.model.context_length * grad_accum)
     max_steps = max_steps_override if max_steps_override is not None else config.training.max_steps
+    schedule_horizon_steps = max_steps
     if max_tokens is not None and max_steps_override is None:
-        # Ensure step cap never terminates training before requested token budget
-        required_steps = math.ceil(max_tokens / approx_tokens_per_step) + 100
-        if max_steps < required_steps:
-            max_steps = required_steps
+        # Calibrate cumulative cosine schedule & step ceiling to the token budget
+        required_steps = math.ceil(max_tokens / approx_tokens_per_step)
+        schedule_horizon_steps = max(1, required_steps)
+        max_steps = max(max_steps, required_steps + 100)
+
+    if resume_from is not None and max_steps <= start_step:
+        raise ValueError(
+            f"max_steps ({max_steps}) must be greater than resumed checkpoint step ({start_step})."
+        )
 
     min_ratio = config.training.min_learning_rate / max(1e-12, config.training.learning_rate)
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer,
         lr_lambda=lambda s: _cosine_lr_lambda(
-            s, config.training.warmup_steps, max_steps, min_ratio
+            s, config.training.warmup_steps, schedule_horizon_steps, min_ratio
         ),
     )
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
-    start_step = 0
-    tokens_processed = 0
-    epoch = 1
-    batch_in_epoch = 0
-    best_val_loss = float("inf")
-    decision_trained_flag = False
-
-    if resume_from is not None:
-        resumed_model, _, payload = load_checkpoint(resume_from, device=device)
-        model.load_state_dict(resumed_model.state_dict())
-        if payload.get("optimizer_state_dict") is not None:
-            optimizer.load_state_dict(payload["optimizer_state_dict"])
-        if payload.get("scheduler_state_dict") is not None:
-            scheduler.load_state_dict(payload["scheduler_state_dict"])
-        if payload.get("scaler_state_dict") is not None and use_amp:
-            scaler.load_state_dict(payload["scaler_state_dict"])
-        start_step = int(payload.get("language_steps", payload.get("step", 0)))
-        tokens_processed = int(payload.get("tokens_processed", 0))
-        epoch = int(payload.get("epoch", 1))
-        batch_in_epoch = int(payload.get("batch_in_epoch", 0))
-        best_val_loss = float(payload.get("best_val_loss", float("inf")))
-        decision_trained_flag = bool(payload.get("decision_trained", False))
-        _restore_rng_state(payload.get("rng_state"))
-        if max_steps <= start_step:
-            raise ValueError(
-                f"max_steps ({max_steps}) must be greater than resumed checkpoint step ({start_step})."
+    if resumed_payload is not None:
+        saved_horizon = int(resumed_payload.get("extra", {}).get("schedule_horizon_steps", 0))
+        if resumed_payload.get("scheduler_state_dict") is not None and saved_horizon == schedule_horizon_steps:
+            scheduler.load_state_dict(resumed_payload["scheduler_state_dict"])
+        elif start_step > 0:
+            # Re-align scheduler step count to new cumulative token milestone without restarting LR warmup
+            scheduler = torch.optim.lr_scheduler.LambdaLR(
+                optimizer,
+                lr_lambda=lambda s: _cosine_lr_lambda(
+                    s, config.training.warmup_steps, schedule_horizon_steps, min_ratio
+                ),
+                last_epoch=start_step - 1,
             )
+        if resumed_payload.get("scaler_state_dict") is not None and use_amp:
+            scaler.load_state_dict(resumed_payload["scaler_state_dict"])
+        _restore_rng_state(resumed_payload.get("rng_state"))
 
     start_tokens = tokens_processed
     if device.type == "cuda":
@@ -461,6 +483,31 @@ def train_language_model(
         Path(output_checkpoint) if output_checkpoint else ckpt_dir / "language_latest.pt"
     )
     best_ckpt_path = ckpt_dir / "language_best.pt"
+    init_ckpt_path = ckpt_dir / "language_init.pt"
+
+    if save_initial and resume_from is None:
+        init_val_loss = evaluate_language_loss(
+            model, val_loader, device, tokenizer.pad_id, use_amp
+        )
+        best_val_loss = init_val_loss
+        save_checkpoint(
+            init_ckpt_path,
+            model,
+            optimizer,
+            scheduler,
+            scaler,
+            config,
+            step=0,
+            best_val_loss=init_val_loss,
+            language_trained=False,
+            decision_trained=False,
+            language_steps=0,
+            tokens_processed=0,
+            epoch=1,
+            batch_in_epoch=0,
+            tokenizer_path=str(tokenizer_path),
+            extra={"schedule_horizon_steps": schedule_horizon_steps},
+        )
 
     log_dir = Path(config.training.log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -811,7 +858,11 @@ def train_language_model(
         epoch=epoch,
         batch_in_epoch=batch_in_epoch,
         tokenizer_path=str(tokenizer_path),
-        extra={"stopped_reason": stopped_reason, "interrupted": interrupted},
+        extra={
+            "stopped_reason": stopped_reason,
+            "interrupted": interrupted,
+            "schedule_horizon_steps": schedule_horizon_steps,
+        },
     )
 
     total_elapsed = max(1e-6, time.perf_counter() - t0)
