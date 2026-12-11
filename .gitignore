@@ -1,0 +1,55 @@
+# Python virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python cache and build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Private and generated datasets
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+
+# Large model checkpoints and tokenizer outputs
+checkpoints/*
+!checkpoints/.gitkeep
+*.pt
+*.pth
+*.safetensors
+*.bin
+
+# Training logs and metrics
+logs/*
+!logs/.gitkeep
+*.log
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Credentials and environment secrets
+.env
+.env.*
+*.pem
+*.key
+secrets/
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+

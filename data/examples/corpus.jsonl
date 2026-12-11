@@ -1,0 +1,13 @@
+{"id": "doc_01", "topic": "architecture", "text": "VEDH-7.5M uses eight decoder layers with eight attention heads and an embedding dimension of two hundred fifty-six."}
+{"id": "doc_02", "topic": "tokenizer", "text": "Byte-level BPE maps every UTF-8 byte to a reversible Unicode symbol before learning deterministic merge rules."}
+{"id": "doc_03", "topic": "training", "text": "Language modeling optimizes next-token cross-entropy loss across packed context windows without document leakage."}
+{"id": "doc_04", "topic": "attention", "text": "Scaled dot-product attention divides query-key inner products by the square root of head dimension."}
+{"id": "doc_05", "topic": "decision", "text": "The decision head maps the final valid hidden state through layer normalization and a gelu projection."}
+{"id": "doc_06", "topic": "environment", "text": "Simulated tasks test whether a model observes telemetry, analyzes causes, forms a plan, and stops safely."}
+{"id": "doc_07", "topic": "memory", "text": "Episodic memory saves transitions in SQLite so operators can audit past decisions and outcomes offline."}
+{"id": "doc_08", "topic": "evaluation", "text": "Evaluating held-out scenarios reveals whether decision accuracy generalizes beyond memorized training prompts."}
+{"id": "doc_09", "topic": "sampling", "text": "Top-p sampling keeps the smallest token set whose cumulative probability reaches the target threshold."}
+{"id": "doc_10", "topic": "hardware", "text": "Gradient accumulation lets a six gigabyte GPU simulate larger effective batches without exceeding VRAM."}
+{"id": "doc_11", "topic": "checkpoints", "text": "Resuming from a checkpoint restores model weights, AdamW moments, learning rate schedule, and step count."}
+{"id": "doc_12", "topic": "safety", "text": "Phase 1 restricts all autonomous decisions to controlled in-memory environments with strict step limits."}
+

@@ -1,0 +1,115 @@
+{
+  "format": "vedh-dataset-registry-v1",
+  "sources": [
+    {
+      "source_id": "simple_wikipedia",
+      "name": "Simple English Wikipedia (Latest Pages-Articles Dump)",
+      "category": "wikipedia",
+      "urls": [
+        "https://dumps.wikimedia.org/simplewiki/latest/simplewiki-latest-pages-articles.xml.bz2"
+      ],
+      "license": "CC-BY-SA-4.0 / GFDL",
+      "attribution": "Wikimedia Foundation & Wikipedia Contributors (https://simple.wikipedia.org)",
+      "expected_download_mb": 362.0,
+      "expected_extracted_mb": 1850.0,
+      "expected_processed_mb": 420.0,
+      "estimated_tokens_millions": 55.0,
+      "format": "xml.bz2",
+      "language": "en",
+      "approved": false,
+      "sha256": null,
+      "notes": "Human-authored encyclopedic English written in accessible prose. Ideal primary open corpus under 2 GB disk."
+    },
+    {
+      "source_id": "tinystories",
+      "name": "TinyStories (Plain Text Train & Validation Splits)",
+      "category": "tinystories",
+      "urls": [
+        "https://huggingface.co/datasets/roneneldan/TinyStories/resolve/main/TinyStories-train.txt",
+        "https://huggingface.co/datasets/roneneldan/TinyStories/resolve/main/TinyStories-valid.txt"
+      ],
+      "license": "CDLA-Sharing-1.0",
+      "attribution": "Eldan & Li (2023), TinyStories dataset (https://huggingface.co/datasets/roneneldan/TinyStories)",
+      "expected_download_mb": 1986.0,
+      "expected_extracted_mb": 1986.0,
+      "expected_processed_mb": 1850.0,
+      "estimated_tokens_millions": 470.0,
+      "format": "txt",
+      "language": "en",
+      "approved": false,
+      "sha256": null,
+      "notes": "Simple narrative English stories. Note: dataset was synthetically authored externally; check CDLA-Sharing-1.0 terms and project policy before approving."
+    },
+    {
+      "source_id": "gutenberg_sample",
+      "name": "Project Gutenberg Public-Domain English Books (Curated URLs)",
+      "category": "public_domain_books",
+      "urls": [],
+      "license": "Public Domain (US)",
+      "attribution": "Project Gutenberg Literary Archive Foundation (https://www.gutenberg.org)",
+      "expected_download_mb": 50.0,
+      "expected_extracted_mb": 50.0,
+      "expected_processed_mb": 45.0,
+      "estimated_tokens_millions": 12.0,
+      "format": "txt",
+      "language": "en",
+      "approved": false,
+      "sha256": null,
+      "notes": "Add explicit book .txt URLs (e.g., gutenberg.org/cache/epub/<id>/pg<id>.txt) before acquisition; strip Gutenberg headers during preparation."
+    },
+    {
+      "source_id": "fineweb_edu_sample",
+      "name": "FineWeb-Edu (Single Parquet Shard / Educational Subset)",
+      "category": "educational",
+      "urls": [],
+      "license": "ODC-By-1.0",
+      "attribution": "HuggingFaceFW / Common Crawl original publishers (https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu)",
+      "expected_download_mb": 2200.0,
+      "expected_extracted_mb": 2200.0,
+      "expected_processed_mb": 1500.0,
+      "estimated_tokens_millions": 300.0,
+      "format": "jsonl",
+      "language": "en",
+      "approved": false,
+      "sha256": null,
+      "notes": "Full FineWeb-Edu spans multiple terabytes; register only specific shard URLs if approved and convert to JSONL."
+    },
+    {
+      "source_id": "original_conversations",
+      "name": "VEDH-AI Original Local Conversational Examples",
+      "category": "original_conversational",
+      "urls": [],
+      "local_path": "data/examples/demo_corpus",
+      "license": "Apache-2.0",
+      "attribution": "VEDH-AI Project Contributors",
+      "expected_download_mb": 0.0,
+      "expected_extracted_mb": 0.02,
+      "expected_processed_mb": 0.02,
+      "estimated_tokens_millions": 0.002,
+      "format": "dir",
+      "language": "en",
+      "approved": true,
+      "sha256": null,
+      "notes": "Local original demonstration corpus. Always offline."
+    },
+    {
+      "source_id": "original_reasoning",
+      "name": "VEDH-AI Original Synthetic Reasoning & Decision Examples",
+      "category": "original_reasoning",
+      "urls": [],
+      "local_path": "data/examples/decision_dataset.jsonl",
+      "license": "Apache-2.0",
+      "attribution": "VEDH-AI Project Contributors",
+      "expected_download_mb": 0.0,
+      "expected_extracted_mb": 0.02,
+      "expected_processed_mb": 0.02,
+      "estimated_tokens_millions": 0.002,
+      "format": "jsonl",
+      "language": "en",
+      "approved": true,
+      "sha256": null,
+      "notes": "Local original decision-making dataset. Always offline."
+    }
+  ]
+}
+
