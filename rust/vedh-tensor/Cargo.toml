@@ -1,0 +1,15 @@
+[package]
+name = "vedh-tensor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+cuda = ["candle-core/cuda"]
+
+[dependencies]
+candle-core.workspace = true
+memmap2.workspace = true
+safetensors.workspace = true
+vedh-core = { path = "../vedh-core" }

@@ -1,0 +1,121 @@
+name: VEDH-AI CI
+
+on:
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-tests-and-audit:
+    name: Python Tests & Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install CPU-only dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "numpy>=1.26.0" "pytest>=8.0.0" pip-audit
+
+      - name: Verify Python package dependency audit
+        run: pip-audit --progress-spinner off
+
+      - name: Run Python automated test suite
+        run: pytest -v
+
+  rust-checks-and-audit:
+    name: Rust Format, Clippy, Tests & Release Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install reproducible Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: rustfmt,clippy
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Check formatting (cargo fmt --check)
+        run: cargo fmt --check
+
+      - name: Run strict linter (cargo clippy)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit & synthetic integration tests (cargo test)
+        run: cargo test
+
+      - name: Verify release build (cargo build --release)
+        run: cargo build --release
+
+      - name: Rust dependency advisory audit
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  hygiene-and-secret-scan:
+    name: Repo Hygiene, Dataset & Credential Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Reject committed datasets, checkpoints, credentials, and large binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail=0
+
+          # 1. Forbidden paths or model/dataset artifact extensions
+          while IFS= read -r path; do
+            case "$path" in
+              data/raw/*|data/processed/*|checkpoints/*|logs/*|.venv/*|.env|.env.*|*.pt|*.pth|*.safetensors|*.vedhq|*.vedhq4|*.bin|*.xml.bz2|*.sqlite|*.sqlite3|*.db)
+                echo "ERROR: Forbidden artifact tracked in Git: $path"
+                fail=1
+                ;;
+            esac
+
+            if [ -f "$path" ]; then
+              size=$(wc -c < "$path")
+              if [ "$size" -gt 5242880 ]; then
+                echo "ERROR: Tracked file exceeds 5 MiB limit ($size bytes): $path"
+                fail=1
+              fi
+            fi
+          done < <(git ls-files)
+
+          # 2. Basic secret / private key pattern scan across tracked source files
+          if git grep -nI -E "(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)" -- ':!.github/workflows/ci.yml'; then
+            echo "ERROR: Potential credential or private key detected in tracked files."
+            fail=1
+          fi
+
+          exit "$fail"

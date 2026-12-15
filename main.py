@@ -16,6 +16,10 @@ from training.dashboard import load_and_render_dashboard
 from training.dataset_manager import DatasetManager
 from training.evaluate import evaluate_all, run_baseline_episodes, run_simulated_episodes
 from training.evaluate_tokenizer import benchmark_tokenizer_vocab_sizes
+from training.export_safetensors import (
+    export_checkpoint_to_safetensors,
+    generate_parity_fixture,
+)
 from training.language_eval import evaluate_checkpoint_language_suite
 from training.prepare_dataset import (
     PreparationConfig,
@@ -203,6 +207,23 @@ def cmd_eval_language(args: argparse.Namespace) -> int:
         include_test_split=args.include_test,
     )
     print(json.dumps(report, indent=2))
+    return 0
+
+
+def cmd_export_safetensors(args: argparse.Namespace) -> int:
+    res = export_checkpoint_to_safetensors(
+        checkpoint_path=args.checkpoint,
+        output_dir=args.output,
+        dtype=args.dtype,
+    )
+    if args.parity_fixture and args.tokenizer:
+        fix = generate_parity_fixture(
+            checkpoint_path=args.checkpoint,
+            tokenizer_path=args.tokenizer,
+            output_path=args.parity_fixture,
+        )
+        res["parity_fixture"] = fix
+    print(json.dumps(res, indent=2))
     return 0
 
 
@@ -602,6 +623,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_leval.add_argument("--output", default=None, help="Output JSON report path.")
     p_leval.add_argument("--include-test", action="store_true", help="Also evaluate reserved test split.")
     p_leval.set_defaults(func=cmd_eval_language)
+
+    p_exp = sub.add_parser("export-safetensors", help="Export PyTorch .pt checkpoint to Safetensors + config.json.")
+    p_exp.add_argument("--checkpoint", required=True, help="Source PyTorch checkpoint (.pt).")
+    p_exp.add_argument("--output", required=True, help="Output directory for model.safetensors and config.json.")
+    p_exp.add_argument("--dtype", default="f32", choices=["f32", "f16"], help="Weight export dtype.")
+    p_exp.add_argument("--tokenizer", default=None, help="Optional tokenizer.json to also generate parity fixture.")
+    p_exp.add_argument("--parity-fixture", default=None, help="Optional parity fixture JSON output path.")
+    p_exp.set_defaults(func=cmd_export_safetensors)
 
     p_ver = sub.add_parser("verify-dataset", help="Verify prepared dataset SHA-256 checksums and split isolation.")
     p_ver.add_argument("--manifest", default="data/processed/demo/manifest.json", help="Path to manifest.json.")
