@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "rust/vedh-data",
     "rust/vedh-core",
     "rust/vedh-tensor",
     "rust/vedh-tokenizer",

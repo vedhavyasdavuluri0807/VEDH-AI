@@ -1,5 +1,9 @@
 # VEDH-AI
 
+**Local dataset milestone** · [Windows setup and synthetic run](docs/DATASET_PIPELINE.md) · [Memory benchmarks](docs/HARDWARE_REQUIREMENTS.md) · [Licensing](docs/DATASET_LICENSES.md) · [Open dependency findings](docs/DEPENDENCY_AUDIT.md)
+
+The new vedh-data CLI combines a Rust worker with an embedded Python adapter. It writes resumable, deduplicated train, validation and test splits for the existing BPE and training pipeline. This work is pending security review.
+
 **Version:** `0.3.0` | **Default Model:** `VEDH-7.5M` (`7,547,911` trainable parameters) | **License:** Apache License 2.0  
 **Repository:** https://github.com/vedhavyasdavuluri0807/VEDH-AI
 
@@ -132,3 +136,5 @@ Recommended safe config for Windows RTX 3050 6 GB: `context_length=512`, `batch_
 ## 9. License
 
 Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE).
+
+Training readiness measurements and commands are in docs/BENCHMARKS.md and docs/TRAINING_GUIDE.md. Milestone 3 remains in progress.

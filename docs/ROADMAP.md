@@ -1,5 +1,9 @@
 # VEDH-AI Roadmap
 
+## 16 December 2026 – Dataset milestone
+
+Implemented locally and tested on synthetic data. See [pipeline](DATASET_PIPELINE.md), [measurements](HARDWARE_REQUIREMENTS.md), [tracker](progress.json) and [recovery](GIT_RECOVERY.md). The release gate remains blocked on [dependency upgrades](DEPENDENCY_AUDIT.md), clean CI and independent review. Next, validate Candle 0.11.1 in an isolated build, verify model parity and rerun both audits before planning an approved corpus pilot.
+
 ## Phase 1: Neural Intelligence Foundation (Completed — v0.1.0)
 - Custom byte-level BPE tokenizer trained from scratch on local corpora.
 - Decoder-only Transformer built in PyTorch with random initialization.
@@ -24,3 +28,10 @@
 
 ## Pending User Approval
 - Dataset acquisition (recommended: `simple_wikipedia` 362 MB dump or `tinystories` 1.92 GB) and Pilot (1M tokens) -> Small (10M) -> Medium (50M) -> Research (150M) pretraining.
+
+## 16 December 2026 - Runtime readiness
+Blocked on dependency audits and remote verification. See [audit](RUNTIME_AUDIT.md) and [tracker](progress.json). Local tests passed (22 Python, 7 Rust). No push or merge.
+
+## Milestone 3 progress
+
+CUDA benchmarks and runtime parity passed. See BENCHMARKS.md and TRAINING_GUIDE.md. Security upgrade, automatic OOM replay and CUDA checkpoint equivalence remain open. No production training is authorized by these results.

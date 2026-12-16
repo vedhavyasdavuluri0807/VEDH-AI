@@ -391,6 +391,13 @@ class ByteLevelBPETokenizer:
 
         cfg = TokenizerConfig(**payload["config"])
         tok = cls(cfg)
+        vocab = payload["vocab"]
+        if sorted(vocab.values()) != list(range(len(vocab))):
+            raise ValueError("Tokenizer IDs must be unique contiguous integers")
+        if any(vocab.get(token) != i for i, token in enumerate(cfg.special_tokens)):
+            raise ValueError("Tokenizer special token IDs do not match the format")
+        if any(token not in vocab for token in tok.token_to_id):
+            raise ValueError("Tokenizer is missing base byte tokens")
         tok.token_to_id = {str(k): int(v) for k, v in payload["vocab"].items()}
         tok.id_to_token = {int(v): str(k) for k, v in tok.token_to_id.items()}
         tok.merges = [(str(a), str(b)) for a, b in payload["merges"]]

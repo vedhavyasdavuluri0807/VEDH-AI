@@ -805,6 +805,7 @@ def train_language_model(
         stopped_reason = "interrupted"
     except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
         if "out of memory" in str(exc).lower():
+            optimizer.zero_grad(set_to_none=True)
             if device.type == "cuda":
                 torch.cuda.empty_cache()
             raise RuntimeError(

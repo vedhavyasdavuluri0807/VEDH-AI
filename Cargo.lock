@@ -1264,6 +1264,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vedh-data"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "serde_json",
+ "vedh-core",
+]
+
+[[package]]
 name = "vedh-inference"
 version = "0.1.0"
 dependencies = [
