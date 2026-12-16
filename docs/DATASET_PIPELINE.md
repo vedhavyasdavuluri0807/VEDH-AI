@@ -42,7 +42,7 @@ cargo build --offline --locked --release --workspace
 & $env:VEDH_PYTHON scripts/check_repository.py
 ```
 
-On 16 December 2026 all 30 pytest cases and eight Rust tests passed locally. Formatting, strict Clippy, release build and repository hygiene passed. The integration case used 1,600 synthetic rows including 400 repeats. It matched split checksums across worker counts and resume, checked split isolation, encoded binary tokens and ran one CPU SGD update with 32-token context. The randomly initialized 7,547,911-parameter model produced finite train and validation losses of 8.4050 and 8.0424 on different batches. These are plumbing checks, not evidence of model quality. See [dependency audit](DEPENDENCY_AUDIT.md) for the two unavailable audit tools.
+On 16 December 2026 (`vedh-data` Milestone 3 verification), all dataset unit/integration tests in `tests/test_vedh_data.py` passed (`test_formats`, `test_corruption` x5 malformed/DTD/BZ2 cases, `test_recovery_and_training` covering `--stop-after 510` exit 75 resume parity, worker count invariance, split hash isolation, BPE training, `.bin` memmap loading, and CPU training loss verification, plus `test_limits_and_integrity`), and `scripts/benchmark_data.py 100000` measured `20,174.8 docs/s` (`4.96 s` wall time, `worker_peak_mib = 6.09`, `adapter_peak_mib = 31.51`, `launcher_peak_mib = 4.29`). See [dependency audit](DEPENDENCY_AUDIT.md) for resolved CVEs and remaining upstream gate items.
 
 ## Wikipedia readiness update
 

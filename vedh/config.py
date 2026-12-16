@@ -101,6 +101,8 @@ class TrainingConfig:
     log_interval: int = 20
     val_split: float = 0.1
     mixed_precision: bool = True
+    amp_dtype: str = "fp16"
+    gradient_checkpointing: bool = False
     device: str = "auto"
     checkpoint_dir: str = "checkpoints"
     log_dir: str = "logs"
@@ -154,6 +156,10 @@ class VEDHConfig:
             raise ValueError("training.batch_size must be positive")
         if self.training.gradient_accumulation_steps <= 0:
             raise ValueError("training.gradient_accumulation_steps must be positive")
+        if self.training.amp_dtype.lower() not in {"fp16", "bf16", "fp32"}:
+            raise ValueError(
+                f"training.amp_dtype must be 'fp16', 'bf16', or 'fp32', got {self.training.amp_dtype}"
+            )
         if not 0.0 < self.training.val_split < 1.0:
             raise ValueError("training.val_split must be strictly between 0 and 1")
         if len(self.decision.actions) < 2:

@@ -98,7 +98,7 @@ The Cargo workspace in `rust/` (`vedh-core`, `vedh-tensor`, `vedh-tokenizer`, `v
 .\target\release\vedh-cli.exe benchmark --model-dir checkpoints/production/quant_i8 --tokenizer checkpoints/production/tokenizer_4096.json --prompt "The sun is" --tokens 32 --runs 5 --val-bin data/processed/simplewiki/val.bin --val-tokens 10240
 ```
 
-On equivalent weight-only artifacts (`pilot_weights_only.pt`, `32.3 MB` vs `.vedhq` `8.1 MB`) across **10,240 identical validation tokens**, Rust INT8 reduces peak host RSS from `578.09 MB` (PyTorch CPU) to `23.29 MB` (**24.8x lower**), loads in `7.42 ms` (**17.1x faster**), and preserves exact validation perplexity (`865.90` vs FP32 `865.96`). See [docs/RUST_RUNTIME.md](docs/RUST_RUNTIME.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) for Windows build prerequisites, `RuntimeLimits` verification, full benchmarks, and PR/CI governance.
+On equivalent weight-only artifacts (`pilot_weights_only.pt`, `32.3 MB` vs `.vedhq` `8.1 MB`) across **10,240 identical validation tokens**, Rust INT8 reduces peak host RSS from `578.09 MB` (PyTorch CPU) to `23.35 MB` (`164.80 tok/s`, **24.8x lower RAM**), loads in `7.26 ms` (**17.5x faster**), and preserves exact validation perplexity (`865.90` vs FP32 `865.96`). See [docs/RUST_RUNTIME.md](docs/RUST_RUNTIME.md), [docs/TRAINING_GUIDE.md](docs/TRAINING_GUIDE.md), [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [docs/DEPENDENCY_AUDIT.md](docs/DEPENDENCY_AUDIT.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) for Windows build prerequisites, preflight launcher (`scripts/train_vedh.ps1`), CUDA OOM/checkpoint recovery verification, security audits, and PR/CI governance.
 
 ## 7. Actual Measured Benchmarks (RTX 3050 6 GB, PyTorch `2.14.1+cu126`)
 

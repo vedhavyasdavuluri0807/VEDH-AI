@@ -123,6 +123,7 @@ class VEDHModel(nn.Module):
         self,
         input_ids: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
+        gradient_checkpointing: bool = False,
     ) -> torch.Tensor:
         """Run token+position embeddings and all Transformer blocks."""
         batch_size, seq_len = input_ids.shape
@@ -135,8 +136,14 @@ class VEDHModel(nn.Module):
         x = self.token_embedding(input_ids) + self.position_embedding(positions).unsqueeze(0)
         x = self.emb_dropout(x)
 
+        use_ckpt = bool(gradient_checkpointing and self.training and x.requires_grad)
         for block in self.blocks:
-            x = block(x, attention_mask=attention_mask)
+            if use_ckpt:
+                x = torch.utils.checkpoint.checkpoint(
+                    block, x, attention_mask, use_reentrant=False
+                )
+            else:
+                x = block(x, attention_mask=attention_mask)
 
         return self.ln_f(x)
 
@@ -146,6 +153,7 @@ class VEDHModel(nn.Module):
         attention_mask: Optional[torch.Tensor] = None,
         targets: Optional[torch.Tensor] = None,
         pad_id: int = 0,
+        gradient_checkpointing: bool = False,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
         """Forward pass for language modeling.
 
@@ -153,7 +161,11 @@ class VEDHModel(nn.Module):
             logits: (batch_size, seq_len, vocab_size)
             loss: scalar cross-entropy loss if targets is provided, else None.
         """
-        hidden = self.encode_hidden(input_ids, attention_mask=attention_mask)
+        hidden = self.encode_hidden(
+            input_ids,
+            attention_mask=attention_mask,
+            gradient_checkpointing=gradient_checkpointing,
+        )
         logits = self.lm_head(hidden)
 
         loss: Optional[torch.Tensor] = None

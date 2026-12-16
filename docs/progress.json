@@ -1,90 +1,46 @@
 {
-  "milestone": "Runtime readiness",
-  "task": "Windows RSS and CI hygiene",
+  "milestone": "Milestone 3 — Training Readiness",
+  "task": "Security upgrades, CUDA OOM & checkpoint recovery, sustained GPU benchmarks, launcher & pilot eval",
   "priority": 1,
   "assigned": "Vedh",
-  "status": "Blocked",
-  "acceptance": "Local regression suite and all three remote checks pass",
-  "evidence": "docs/RUNTIME_AUDIT.md",
-  "branch": "feature/rust-runtime",
-  "pull_request": null,
+  "status": "Functional checks complete; security gate conditional",
+  "branch": "feature/training-readiness",
+  "target_branch": "develop",
   "dependencies": [
-    "filelock",
-    "Candle",
-    "zip"
+    "torch 2.14.1+cu126 (GHSA-v32g-mr63-3j83 pending upstream 2.15.0 CUDA wheel)",
+    "paste 1.0.15 (RUSTSEC-2024-0436 compile-time warning via gemm/tokenizers)"
   ],
+  "resolved_cves": {
+    "filelock": "4.2.4 -> 4.6.1 (30 CVEs resolved)",
+    "setuptools": "78.1.0 -> 84.2.1 (3 advisories resolved)",
+    "zip": "1.3.1 -> 9.9.0 via candle-core 0.11.1 (7 CVEs resolved)"
+  },
   "blockers": [
-    "dependency audits",
-    "Git ref write denied",
-    "remote verification pending"
+    "No Windows PyTorch 2.15.0+cu* wheel published on cu126/cu128/cu130 yet (GHSA-v32g-mr63-3j83)",
+    "GitHub branch protection ruleset verification pending PR merge"
   ],
   "milestones": [
     {
-      "milestone": "2",
-      "task": "Synthetic streaming, recovery, splits and CPU training integration",
-      "priority": 2,
-      "assigned": "Vedh",
-      "status": "Implemented",
-      "acceptance": "Reproducible non-overlapping splits, under 512 MiB on synthetic benchmark, finite CPU smoke loss",
+      "milestone": "1 & 2",
+      "task": "Neural foundation, dataset engineering & vedh-data Rust worker",
+      "status": "Completed",
       "evidence": [
         "docs/DATASET_PIPELINE.md",
         "docs/HARDWARE_REQUIREMENTS.md",
         "tests/test_vedh_data.py"
-      ],
-      "branch": "feature/rust-runtime",
-      "pull_request": null,
-      "dependencies": [
-        "Python 3.12",
-        "Rust",
-        "SQLite"
-      ],
-      "blockers": []
-    },
-    {
-      "milestone": "2 release gate",
-      "task": "Upgrade and audit dependencies",
-      "priority": 1,
-      "assigned": "Vedh",
-      "status": "Blocked",
-      "acceptance": "Both audits pass, tensor parity maintained and independent review complete",
-      "evidence": "docs/DEPENDENCY_AUDIT.md",
-      "branch": "feature/rust-runtime",
-      "pull_request": null,
-      "dependencies": [
-        "Candle",
-        "filelock",
-        "setuptools"
-      ],
-      "blockers": [
-        "registry access",
-        "audit tools missing",
-        "Git refs read-only"
       ]
     },
     {
-      "milestone": 3,
-      "status": "In progress",
-      "task": "Training readiness",
+      "milestone": "3",
+      "task": "Training readiness, dependency resolution & CUDA recovery",
+      "status": "Functionally complete (security clearance conditional on PyTorch 2.15.0+cu*)",
       "evidence": [
+        "docs/DEPENDENCY_AUDIT.md",
         "docs/BENCHMARKS.md",
-        "docs/TRAINING_GUIDE.md"
-      ],
-      "passed": [
-        "31 pytest",
-        "8 Rust tests",
-        "CUDA FP32 FP16 BF16",
-        "synthetic runtime parity"
-      ],
-      "blockers": [
-        "registry access and missing audits",
-        "Git refs read-only"
-      ],
-      "remaining": [
-        "exact OOM replay",
-        "complete per-advisory range revalidation",
-        "smallest compatible Candle upgrade",
-        "trusted pilot evaluation",
-        "CUDA checkpoint replay equivalence"
+        "docs/TRAINING_GUIDE.md",
+        "docs/EVALUATION.md",
+        "scripts/train_vedh.ps1",
+        "tests/test_cuda_training_reliability.py"
       ]
     }
   ]

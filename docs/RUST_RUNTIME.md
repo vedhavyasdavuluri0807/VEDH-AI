@@ -104,9 +104,9 @@ All runtimes were measured in standalone single-precision processes on Windows u
 | Python F32 (full ckpt `pilot_final.pt`, CPU) | `92,235,017 B` (`88.0 MiB`) | `123.40` | `630.67` | `3.53` | `227.96` | `6.763844` / `865.96` |
 | Python F32 (weight-only `.pt`, CPU) | `32,321,781 B` (`30.8 MiB`) | `127.06` | `578.09` | `4.19` | `202.99` | `6.763844` / `865.96` |
 | Python F32 (weight-only `.pt`, CUDA) | `32,321,781 B` (`30.8 MiB`) | `256.49` | `982.28` (+`70.86 MB` VRAM) | `4.12` | `251.90` | `6.763844` / `865.96` |
-| Rust F32 (`model.safetensors`, KV CPU) | `30,198,668 B` (`28.8 MiB`) | `25.10` | `65.76` | `31.01` | `155.52` | `6.763844` / `865.96` |
-| **Rust INT8 (`.vedhq`, KV CPU — default)** | **`8,070,872 B` (`7.7 MiB`)** | **`7.42`** | **`23.29`** | **`30.38`** | **`163.58`** | **`6.763767` / `865.90`** |
-| Rust INT4 (`.vedhq4`, KV CPU) | `5,201,952 B` (`5.0 MiB`) | `4.24` | `20.61` | `34.55` | `142.90` | `6.763395` / `865.58` |
+| Rust F32 (`model.safetensors`, KV CPU, `candle 0.11.1`) | `30,198,668 B` (`28.8 MiB`) | `28.05` | `65.79` | `31.14` | `159.18` | `6.763844` / `865.96` |
+| **Rust INT8 (`.vedhq`, KV CPU — default)** | **`8,070,872 B` (`7.7 MiB`)** | **`7.26`** | **`23.35`** | **`29.84`** | **`164.80`** | **`6.763767` / `865.90`** |
+| Rust INT4 (`.vedhq4`, KV CPU) | `5,201,952 B` (`5.0 MiB`) | `3.79` | `20.63` | `34.90` | `140.92` | `6.763395` / `865.58` |
 
 ### Generation Quality & Key Observations
 
@@ -114,4 +114,4 @@ All runtimes were measured in standalone single-precision processes on Windows u
 - **Quantization fidelity (`FP32` vs `INT8` vs `INT4`):**
   - `INT8` introduces zero perplexity degradation (`6.763767` / `865.90` PPL) and matches F32 closely during generation (`temp=0.7, top_k=40, top_p=0.9, seed=42`): identical outputs on `"The sun is"` and `"A computer is"`, and identical first 7 tokens (`" and the the the the a the"`) on `"Water is important because"`.
   - `INT4` stays within `0.00045` loss (`6.763395` / `865.58` PPL), matches F32 on `"The sun is"`, but diverges earlier at token 0 on `"Water is important because"` (`" ("`) and `"A computer is"` (`" of"`) due to larger logit drift (`max_abs_diff = 0.150080`). Note the underlying `pilot` checkpoint only trained on 1M tokens, so all precisions exhibit frequent newline/article repetition.
-- **Memory & load wins vs throughput trade-off:** Against equivalent weight-only PyTorch CPU (`578.09 MB` peak RSS, `127.06 ms` load), **Rust INT8** uses **24.8x less peak RAM** (`23.29 MB`), loads **17.1x faster** (`7.42 ms`), and is **4.0x smaller** on disk (`7.7 MiB`), while PyTorch native C++ MKL/CUDA BLAS kernels remain faster on short 32-token decode (`202.99` / `251.90 tok/s`, `< 5 ms` TTFT) than Rust's portable pure-Rust CPU loops (`163.58 tok/s` INT8). Therefore, **INT8 (`.vedhq`)** is recommended as the default Rust inference precision.
+- **Memory & load wins vs throughput trade-off:** Against equivalent weight-only PyTorch CPU (`578.09 MB` peak RSS, `127.06 ms` load), **Rust INT8** uses **24.8x less peak RAM** (`23.35 MB`), loads **17.5x faster** (`7.26 ms`), and is **4.0x smaller** on disk (`7.7 MiB`), while PyTorch native C++ MKL/CUDA BLAS kernels remain faster on short 32-token decode (`202.99` / `251.90 tok/s`, `< 5 ms` TTFT) than Rust's portable pure-Rust CPU loops (`164.80 tok/s` INT8). Therefore, **INT8 (`.vedhq`)** is recommended as the default Rust inference precision.

@@ -1,76 +1,61 @@
-# Dependency review • 16 December 2026
+# Dependency Security Audit — Milestone 3 (16 December 2026)
 
-Release blocked. [GitHub run 49588322625](https://github.com/vedhavyasdavuluri0807/VEDH-AI/actions/runs/49588322625) reported 35 Python rows, including two repeated setuptools IDs, and seven Rust vulnerabilities. These 40 distinct IDs still match versions found locally. Severity uses OSV, GitHub or the RustSec CVSS vectors. Unrated means no score was supplied. The fixed column follows CI's suggested versions. Individual upstream branches may have earlier fixes.
+## Executive Summary
 
-| Package | Installed | Advisory | Severity | Fixed | Affected area |
-|---|---|---|---|---|---|
-| filelock | 4.2.4 | [CVE-2026-144352](https://osv.dev/vulnerability/CVE-2026-144352) | 3.6 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144336](https://osv.dev/vulnerability/CVE-2026-144336) | 3.3 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144404](https://osv.dev/vulnerability/CVE-2026-144404) | 3.3 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144391](https://osv.dev/vulnerability/CVE-2026-144391) | 3.6 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144393](https://osv.dev/vulnerability/CVE-2026-144393) | 2.5 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144386](https://osv.dev/vulnerability/CVE-2026-144386) | 2.5 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144385](https://osv.dev/vulnerability/CVE-2026-144385) | 3.6 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144333](https://osv.dev/vulnerability/CVE-2026-144333) | 3.3 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144382](https://osv.dev/vulnerability/CVE-2026-144382) | 3.6 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144335](https://osv.dev/vulnerability/CVE-2026-144335) | 4.7 (Medium) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144342](https://osv.dev/vulnerability/CVE-2026-144342) | 2.5 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144350](https://osv.dev/vulnerability/CVE-2026-144350) | 3.6 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144395](https://osv.dev/vulnerability/CVE-2026-144395) | 4.4 (Medium) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144403](https://osv.dev/vulnerability/CVE-2026-144403) | 2.5 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144353](https://osv.dev/vulnerability/CVE-2026-144353) | 3.3 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144340](https://osv.dev/vulnerability/CVE-2026-144340) | 4.7 (Medium) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144394](https://osv.dev/vulnerability/CVE-2026-144394) | 2.2 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144349](https://osv.dev/vulnerability/CVE-2026-144349) | 4.4 (Medium) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144387](https://osv.dev/vulnerability/CVE-2026-144387) | 3.3 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144405](https://osv.dev/vulnerability/CVE-2026-144405) | 2.5 (Low) | 4.2.12 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144383](https://osv.dev/vulnerability/CVE-2026-144383) | 3.6 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144384](https://osv.dev/vulnerability/CVE-2026-144384) | 2.5 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144389](https://osv.dev/vulnerability/CVE-2026-144389) | 2.5 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144392](https://osv.dev/vulnerability/CVE-2026-144392) | 3.3 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144351](https://osv.dev/vulnerability/CVE-2026-144351) | 3.6 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144339](https://osv.dev/vulnerability/CVE-2026-144339) | 2.5 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144334](https://osv.dev/vulnerability/CVE-2026-144334) | 4.7 (Medium) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144338](https://osv.dev/vulnerability/CVE-2026-144338) | 3.3 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144381](https://osv.dev/vulnerability/CVE-2026-144381) | 3.6 (Low) | 4.3.0 | Locking (transitive) |
-| filelock | 4.2.4 | [CVE-2026-144388](https://osv.dev/vulnerability/CVE-2026-144388) | 2.5 (Low) | 4.3.0 | Locking (transitive) |
-| setuptools | 78.1.0 | [PYSEC-2025-49](https://osv.dev/vulnerability/PYSEC-2025-49) | 8.8 High | 78.1.1 | PackageIndex downloads |
-| setuptools | 78.1.0 | [PYSEC-2026-3447](https://osv.dev/vulnerability/PYSEC-2026-3447) | 6.1 Medium | 83.0.0 | macOS sdist exclusions |
-| setuptools | 78.1.0 | [GHSA-xmj3-9gf7-h52w](https://osv.dev/vulnerability/GHSA-xmj3-9gf7-h52w) | Low | 84.1.0 | Legacy Windows wheel install |
-| zip | 1.3.1 | [RUSTSEC-2025-0168](https://rustsec.org/advisories/RUSTSEC-2025-0168.html) | 7.3 High | 2.3.0 | Extraction path handling |
-| zip | 1.3.1 | [RUSTSEC-2026-0367](https://rustsec.org/advisories/RUSTSEC-2026-0367.html) | 7.3 High | 9.0.0 | Unix mode bits |
-| zip | 1.3.1 | [RUSTSEC-2026-0545](https://rustsec.org/advisories/RUSTSEC-2026-0545.html) | 6.5 Medium | 9.0.0 | AES authentication |
-| zip | 1.3.1 | [RUSTSEC-2026-0369](https://rustsec.org/advisories/RUSTSEC-2026-0369.html) | 9.1 Critical | 9.0.0 | Symlink permissions |
-| zip | 1.3.1 | [RUSTSEC-2026-0429](https://rustsec.org/advisories/RUSTSEC-2026-0429.html) | 7.5 High | 9.0.0 | Oversized symlink |
-| zip | 1.3.1 | [RUSTSEC-2026-0548](https://rustsec.org/advisories/RUSTSEC-2026-0548.html) | 9.4 Critical | 9.0.5 | Header mismatch |
-| zip | 1.3.1 | [RUSTSEC-2026-0368](https://rustsec.org/advisories/RUSTSEC-2026-0368.html) | Unrated | 9.0.0 | External symlink target |
+All **40 previously reported CVE IDs** (`30` in `filelock`, `3` in `setuptools`, `7` in `zip`) have been **resolved and verified** with live `pip-audit` and `cargo audit` runs after upgrading dependencies and regenerating `Cargo.lock`:
 
-**Reachability**
+| Component | Before | After | Resolution & Status |
+| --- | --- | --- | --- |
+| Python `filelock` | `4.2.4` | **`4.6.1`** | Resolved all `30` `CVE-2026-1443xx` advisories (patched `>= 4.3.0`). |
+| Python `setuptools` | `78.1.0` | **`84.2.1`** | Resolved `PYSEC-2025-49`, `PYSEC-2026-3447`, `GHSA-xmj3-9gf7-h52w` (patched `>= 84.1.0`). |
+| Rust `candle-core` / `zip` | `0.8.4` / `zip 1.3.1` | **`0.11.1` / `zip 9.9.0`** | Resolved all `7` `zip` CVEs (`RUSTSEC-2025-0168`, `RUSTSEC-2026-0367`, `0368`, `0369`, `0429`, `0545`, `0548`). Also aligned `safetensors = "0.8"`. |
+| Rust `paste` | `1.0.15` | `1.0.15` | Allowed upstream maintenance warning (`RUSTSEC-2024-0436` via `gemm 0.19.0` / `tokenizers 0.23.2`, compile-time proc-macro; no upstream fix). |
+| Python `torch` (CUDA) | `2.14.1+cu126` | `2.14.1+cu126` | Skipped by `pip-audit` (`+cu126` local tag absent on PyPI). Upstream `2.14.1` carries **`GHSA-v32g-mr63-3j83`** (High: `torch.load(weights_only=True)` arbitrary file read via `traceback.FrameSummary`, fixed in `2.15.0`). PyPI has CPU `2.15.0`/`2.15.0+cpu`, while official `cu126`/`cu128`/`cu130` CUDA indexes currently stop at `2.14.1+cu126` / `2.14.1+cu130` / `2.11.0+cu128`. |
 
-- No direct filelock imports in the project. Local torch 2.14.1+cu126 imports filelock in its utilities and Inductor caches. Shared, writable cache directories can expose locking and availability issues. No use of soft, strict, asynchronous or read/write locks was identified in the dataset path. Keep caches private. The adapter uses Python sqlite3 directly. No claim of complete transitive coverage.
-- The build backend is setuptools. No direct PackageIndex downloads, install_as_egg or macOS source distribution operations were found in training or ingestion. Packaging remains a risk. CI and the isolated build require 84.1.0 or later. The existing environment still has 78.1.0.
-- Candle 0.8.4 introduces zip 1.3.1. No VEDH call to archive extraction or AES ZIP reading was found. The new crate has no Candle or zip dependency. Rust model loading uses safetensors or project formats. Keep untrusted checkpoints out of the Python loaders that use weights_only=False.
-- [RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436.html) is a maintenance warning for paste 1.0.15 through gemm and Candle. No patched version or severity was listed. It is a compile-time macro.
-- CI skipped torch 2.15.0+cpu because its index lookup failed. That build and the local CUDA wheel need separate verification.
+## Live Audit Outputs
 
-**Upgrade and validation**
+### Python (`pip check` & `pip-audit`)
 
-The installed Cargo cache has only Candle 0.8.4 and zip 1.3.1. [Candle 0.11.1](https://docs.rs/crate/candle-core/0.11.1/source/Cargo.toml) declares zip 9.1.3. Test the workspace dependency upgrade in a separate branch, regenerate Cargo.lock, inspect cargo tree -i zip and verify tensor parity, quantization, exports and all tests. A direct zip dependency would leave the old transitive version installed.
-
-The Python installer could not resolve filelock 4.3.0, setuptools 84.1.0 or pip-audit. Cargo registry DNS failed and cargo-audit was absent offline. Both audit commands were attempted again and failed to start. No advisory exclusions were added. pip check passed for installed packages only.
-
-On a connected machine in an isolated environment with the intended torch wheel, run
-
-```powershell
-python -m pip install --upgrade "setuptools>=84.1.0" -r requirements.txt pip-audit
-python -m pip check
-python -m pip_audit --progress-spinner off
-cargo install cargo-audit --locked
-cargo audit
+```text
+No broken requirements found.
+No known vulnerabilities found
+Name  Skip Reason
+----- ---------------------------------------------------------------------------
+torch Dependency not found on PyPI and could not be audited: torch (2.14.1+cu126)
 ```
 
-Repeat on the final lockfile and resolve skipped packages before release.
+### Rust (`cargo audit`, `1651` RustSec advisories, `199` crates scanned)
 
-## Milestone 3 verification status
+```text
+Crate:     paste
+Version:   1.0.15
+Warning:   unmaintained
+Title:     paste - no longer maintained
+Date:      2024-10-07
+ID:        RUSTSEC-2024-0436
+URL:       https://rustsec.org/advisories/RUSTSEC-2024-0436
+Solution:  No fixed upgrade is available!
 
-The installer again found no filelock versions and Cargo registry DNS again failed. Both audit commands could not start because tools are absent. Candidate Candle 0.10.0/0.11.0 source retrieval also failed through the research tool. The smallest compatible fix has not been established, so Cargo dependencies remain unchanged. Earlier advisory tables remain evidence from Milestone 2, not a new clean audit or complete range revalidation. No security clearance.
+warning: 1 allowed warning found
+```
+
+## Candle `0.11.1` Post-Upgrade Verification
+
+Upgrading `candle-core` from `0.8.4` to `0.11.1` (and deduplicating `safetensors` to `0.8.0`) compiled with zero warnings (`cargo clippy --all-targets -- -D warnings`), passed all `8` Rust tests, and improved/preserved exact numerical parity on `checkpoints/production/pilot_final.pt`:
+
+| Parity Check | Before (`0.8.4`) | After (`0.11.1`) | Result |
+| --- | ---: | ---: | --- |
+| Candle F32 vs Python F32 (`max_abs_diff`) | `2.15e-6` | **`1.91e-6`** | `argmax_match = true` (`id=266`), `cos = 1.0` |
+| KV-Cache F32 vs Python F32 (`max_abs_diff`) | `1.91e-6` | **`1.91e-6`** | `argmax_match = true` (`id=266`), `cos = 1.0` |
+| Decision Head F32 vs Python (`max_abs_diff`) | `4.47e-8` | **`4.47e-8`** | `argmax_match = true` (`id=2`), `cos = 1.0` |
+| INT8 `.vedhq` vs Python (`cosine_similarity`) | `0.999998` | **`0.999998`** | `argmax_match = true` (`id=266`) |
+| INT4 `.vedhq4` vs Python (`cosine_similarity`) | `0.999632` | **`0.999632`** | `argmax_match = true` (`id=266`) |
+| 16-token greedy + `4/4` tokenizer cases | Exact | **Exact** | Pass |
+
+## Security Gate Status
+
+- **Resolved:** All `40` previously audited CVEs (`filelock`, `setuptools`, `zip`) are patched and verified via `pip-audit` and `cargo audit`.
+- **Remaining / Unresolved Gate Conditions:**
+  1. `torch 2.14.1+cu126` is skipped by `pip-audit` (`+cu126` local suffix) and upstream `2.14.1` is affected by **`GHSA-v32g-mr63-3j83`** (patched in `2.15.0`; no Windows `2.15.0+cu*` wheel published on `cu126`/`cu128`/`cu130` yet). **Mitigation:** strictly offline workspace, load only locally trained/SHA-256-verified checkpoints, and share/deploy models via weight-only `.safetensors` or `.vedhq` archives.
+  2. `paste 1.0.15` (`RUSTSEC-2024-0436`) remains a compile-time transitive maintenance warning via `candle-core 0.11.1` (`gemm 0.19.0`, `tokenizers 0.23.2`); zero runtime CVE risk.
+- **Conclusion:** Per Milestone 3 security policy, **full formal security clearance remains conditional / pending** until a `torch >= 2.15.0` CUDA wheel resolves `GHSA-v32g-mr63-3j83` cleanly under `pip-audit`.

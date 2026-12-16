@@ -12,7 +12,7 @@ import signal
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 import torch
@@ -125,6 +125,7 @@ def evaluate_language_loss(
     device: torch.device,
     pad_id: int,
     use_amp: bool,
+    amp_dtype: torch.dtype = torch.float16,
 ) -> float:
     """Compute average cross-entropy validation loss over a DataLoader."""
     was_training = model.training
@@ -137,7 +138,7 @@ def evaluate_language_loss(
         targets = targets.to(device)
         attention_mask = attention_mask.to(device)
 
-        with torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=use_amp):
+        with torch.amp.autocast(device_type="cuda", dtype=amp_dtype, enabled=use_amp):
             _, loss = model(
                 input_ids,
                 attention_mask=attention_mask,
@@ -297,8 +298,75 @@ class LanguageTrainingResult:
     stopped_reason: str = "completed"
     early_stopped: bool = False
     interrupted: bool = False
+    oom_recoveries: int = 0
+    active_micro_batch_size: int = 0
+    active_grad_accumulation_steps: int = 0
+    effective_batch_size: int = 0
+    gradient_checkpointing: bool = False
+    amp_dtype: str = "fp16"
+    oom_events: List[Dict[str, Any]] = field(default_factory=list)
     generated_samples: List[Dict[str, Any]] = field(default_factory=list)
     history: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def _resolve_amp_settings(
+    config: VEDHConfig,
+    device: torch.device,
+    use_amp: bool,
+) -> tuple[bool, torch.dtype, bool, str]:
+    """Resolve autocast enablement, dtype, GradScaler enablement, and precision label."""
+    requested = config.training.amp_dtype.lower()
+    if not use_amp or device.type != "cuda" or requested == "fp32":
+        return False, torch.float32, False, "fp32"
+    if requested == "bf16":
+        if torch.cuda.is_bf16_supported():
+            return True, torch.bfloat16, False, "bf16"
+        return True, torch.float16, True, "fp16"
+    return True, torch.float16, True, "fp16"
+
+
+def _cap_step_batch_to_remaining_tokens(
+    step_x: torch.Tensor,
+    step_y: torch.Tensor,
+    step_m: torch.Tensor,
+    remaining_tokens: int,
+    pad_id: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
+    """Trim or mask trailing tokens so the final step respects exact max_tokens."""
+    total_active = int(step_m.sum().item())
+    if remaining_tokens <= 0 or total_active <= remaining_tokens:
+        return step_x, step_y, step_m, total_active
+
+    masked_y = step_y.clone()
+    masked_m = step_m.clone()
+    kept_rows = []
+    budget = remaining_tokens
+    for r in range(step_x.size(0)):
+        if budget <= 0:
+            break
+        row_active = int(masked_m[r].sum().item())
+        if row_active <= budget:
+            budget -= row_active
+            kept_rows.append(r)
+            continue
+        seen = 0
+        for c in range(masked_m.size(1)):
+            if masked_m[r, c].item() != 0:
+                if seen < budget:
+                    seen += 1
+                else:
+                    masked_m[r, c] = 0
+                    masked_y[r, c] = pad_id
+        budget = 0
+        kept_rows.append(r)
+
+    if not kept_rows:
+        return step_x[:1], masked_y[:1], masked_m[:1], int(masked_m[:1].sum().item())
+    idx = torch.tensor(kept_rows, dtype=torch.long)
+    out_x = step_x.index_select(0, idx)
+    out_y = masked_y.index_select(0, idx)
+    out_m = masked_m.index_select(0, idx)
+    return out_x, out_y, out_m, int(out_m.sum().item())
 
 
 def _gpu_memory_stats(device: torch.device) -> tuple[float, float]:
@@ -364,6 +432,7 @@ def train_language_model(
     interrupt_after_step: Optional[int] = None,
     sample_prompt: str = "VEDH-7.5M",
     save_initial: bool = True,
+    oom_fault_injector: Optional[Callable[[int, int, int, int], None]] = None,
 ) -> LanguageTrainingResult:
     """Run reliable local next-token language training with full state restoration."""
     set_seed(config.seed)
@@ -378,8 +447,11 @@ def train_language_model(
     check_disk_space(config.training.checkpoint_dir, min_free_mb=128.0)
 
     hardware = detect_hardware()
-    device_str, use_amp, effective_batch = resolve_device_and_precision(config, hardware)
+    device_str, resolved_amp, loader_micro_batch = resolve_device_and_precision(config, hardware)
     device = torch.device(device_str)
+    use_amp, amp_torch_dtype, use_scaler, amp_label = _resolve_amp_settings(
+        config, device, resolved_amp
+    )
 
     train_ds, val_ds, ds_stats = build_language_datasets(
         dataset_path=dataset_path,
@@ -392,7 +464,7 @@ def train_language_model(
 
     val_loader = DataLoader(
         val_ds,
-        batch_size=min(effective_batch, len(val_ds)),
+        batch_size=min(loader_micro_batch, len(val_ds)),
         shuffle=False,
         drop_last=False,
     )
@@ -408,6 +480,11 @@ def train_language_model(
     decision_trained_flag = False
     resumed_payload: Optional[Dict[str, Any]] = None
 
+    active_micro_batch = loader_micro_batch
+    active_grad_accum = config.training.gradient_accumulation_steps
+    active_grad_ckpt = bool(config.training.gradient_checkpointing)
+    loader_grad_accum = config.training.gradient_accumulation_steps
+
     if resume_from is not None:
         resumed_model, _, resumed_payload = load_checkpoint(resume_from, device=device)
         model.load_state_dict(resumed_model.state_dict())
@@ -419,6 +496,12 @@ def train_language_model(
         batch_in_epoch = int(resumed_payload.get("batch_in_epoch", 0))
         best_val_loss = float(resumed_payload.get("best_val_loss", float("inf")))
         decision_trained_flag = bool(resumed_payload.get("decision_trained", False))
+        extra_res = resumed_payload.get("extra", {})
+        loader_micro_batch = int(extra_res.get("loader_micro_batch", loader_micro_batch))
+        loader_grad_accum = int(extra_res.get("loader_grad_accum", loader_grad_accum))
+        active_micro_batch = int(extra_res.get("active_micro_batch", active_micro_batch))
+        active_grad_accum = int(extra_res.get("active_grad_accum", active_grad_accum))
+        active_grad_ckpt = bool(extra_res.get("active_grad_checkpointing", active_grad_ckpt))
 
     max_tokens = max_tokens_override if max_tokens_override is not None else config.training.max_tokens
     if additional_tokens_override is not None:
@@ -432,8 +515,9 @@ def train_language_model(
         else config.training.max_duration_seconds
     )
 
-    grad_accum = config.training.gradient_accumulation_steps
-    approx_tokens_per_step = max(1, effective_batch * config.model.context_length * grad_accum)
+    approx_tokens_per_step = max(
+        1, loader_micro_batch * config.model.context_length * loader_grad_accum
+    )
     max_steps = max_steps_override if max_steps_override is not None else config.training.max_steps
     schedule_horizon_steps = max_steps
     if max_tokens is not None and max_steps_override is None:
@@ -454,12 +538,16 @@ def train_language_model(
             s, config.training.warmup_steps, schedule_horizon_steps, min_ratio
         ),
     )
-    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
 
     if resumed_payload is not None:
         saved_horizon = int(resumed_payload.get("extra", {}).get("schedule_horizon_steps", 0))
         if resumed_payload.get("scheduler_state_dict") is not None and saved_horizon == schedule_horizon_steps:
             scheduler.load_state_dict(resumed_payload["scheduler_state_dict"])
+            # LambdaLR.__init__ resets param_groups[*]["lr"] to step 0 before load_state_dict; restore active LR
+            last_lrs = scheduler.get_last_lr()
+            for pg, restored_lr in zip(optimizer.param_groups, last_lrs):
+                pg["lr"] = restored_lr
         elif start_step > 0:
             # Re-align scheduler step count to new cumulative token milestone without restarting LR warmup
             scheduler = torch.optim.lr_scheduler.LambdaLR(
@@ -469,7 +557,7 @@ def train_language_model(
                 ),
                 last_epoch=start_step - 1,
             )
-        if resumed_payload.get("scaler_state_dict") is not None and use_amp:
+        if resumed_payload.get("scaler_state_dict") is not None and use_scaler:
             scaler.load_state_dict(resumed_payload["scaler_state_dict"])
         _restore_rng_state(resumed_payload.get("rng_state"))
 
@@ -485,9 +573,19 @@ def train_language_model(
     best_ckpt_path = ckpt_dir / "language_best.pt"
     init_ckpt_path = ckpt_dir / "language_init.pt"
 
+    state_extra_base = {
+        "schedule_horizon_steps": schedule_horizon_steps,
+        "loader_micro_batch": loader_micro_batch,
+        "loader_grad_accum": loader_grad_accum,
+        "active_micro_batch": active_micro_batch,
+        "active_grad_accum": active_grad_accum,
+        "active_grad_checkpointing": active_grad_ckpt,
+        "amp_dtype": amp_label,
+    }
+
     if save_initial and resume_from is None:
         init_val_loss = evaluate_language_loss(
-            model, val_loader, device, tokenizer.pad_id, use_amp
+            model, val_loader, device, tokenizer.pad_id, use_amp, amp_torch_dtype
         )
         best_val_loss = init_val_loss
         save_checkpoint(
@@ -506,7 +604,7 @@ def train_language_model(
             epoch=1,
             batch_in_epoch=0,
             tokenizer_path=str(tokenizer_path),
-            extra={"schedule_horizon_steps": schedule_horizon_steps},
+            extra=dict(state_extra_base),
         )
 
     log_dir = Path(config.training.log_dir)
@@ -514,7 +612,7 @@ def train_language_model(
     log_file = log_dir / "language_training.jsonl"
 
     dashboard = TerminalTrainingDashboard() if show_dashboard else None
-    train_loader = _make_epoch_loader(train_ds, effective_batch, config.seed, epoch)
+    train_loader = _make_epoch_loader(train_ds, loader_micro_batch, config.seed, epoch)
     train_iter = iter(train_loader)
     for _ in range(batch_in_epoch):
         try:
@@ -522,7 +620,7 @@ def train_language_model(
         except StopIteration:
             epoch += 1
             batch_in_epoch = 0
-            train_loader = _make_epoch_loader(train_ds, effective_batch, config.seed, epoch)
+            train_loader = _make_epoch_loader(train_ds, loader_micro_batch, config.seed, epoch)
             train_iter = iter(train_loader)
             break
 
@@ -534,6 +632,8 @@ def train_language_model(
     latest_sample_text = ""
     no_improve_evals = 0
     overflow_skips = 0
+    oom_recoveries = 0
+    oom_events: List[Dict[str, Any]] = []
     early_stopped = False
     interrupted = False
     stopped_reason = "max_steps_reached"
@@ -563,74 +663,181 @@ def train_language_model(
                 stopped_reason = "interrupted"
                 break
 
-            optimizer.zero_grad(set_to_none=True)
-            accum_loss = 0.0
-            step_tokens = 0
-            non_finite_microbatch = False
-
-            for _ in range(grad_accum):
+            # Collect this step's logical sample batch on CPU before touching GPU/optimizer
+            cpu_x_list: List[torch.Tensor] = []
+            cpu_y_list: List[torch.Tensor] = []
+            cpu_m_list: List[torch.Tensor] = []
+            next_epoch = epoch
+            next_batch_in_epoch = batch_in_epoch
+            for _ in range(loader_grad_accum):
                 try:
-                    input_ids, targets, attention_mask = next(train_iter)
+                    xb_cpu, yb_cpu, mb_cpu = next(train_iter)
                 except StopIteration:
-                    epoch += 1
-                    batch_in_epoch = 0
-                    train_loader = _make_epoch_loader(train_ds, effective_batch, config.seed, epoch)
+                    next_epoch += 1
+                    next_batch_in_epoch = 0
+                    train_loader = _make_epoch_loader(
+                        train_ds, loader_micro_batch, config.seed, next_epoch
+                    )
                     train_iter = iter(train_loader)
-                    input_ids, targets, attention_mask = next(train_iter)
+                    xb_cpu, yb_cpu, mb_cpu = next(train_iter)
+                next_batch_in_epoch += 1
+                cpu_x_list.append(xb_cpu)
+                cpu_y_list.append(yb_cpu)
+                cpu_m_list.append(mb_cpu)
 
-                batch_in_epoch += 1
-                input_ids = input_ids.to(device)
-                targets = targets.to(device)
-                attention_mask = attention_mask.to(device)
-                step_tokens += int(attention_mask.sum().item())
-
-                with torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=use_amp):
-                    _, loss = model(
-                        input_ids,
-                        attention_mask=attention_mask,
-                        targets=targets,
-                        pad_id=tokenizer.pad_id,
-                    )
-                assert loss is not None
-                if not torch.isfinite(loss):
-                    non_finite_microbatch = True
+            step_x = torch.cat(cpu_x_list, dim=0)
+            step_y = torch.cat(cpu_y_list, dim=0)
+            step_m = torch.cat(cpu_m_list, dim=0)
+            if max_tokens is not None:
+                remaining_tokens = max(0, max_tokens - tokens_processed)
+                if remaining_tokens == 0:
+                    stopped_reason = "token_budget_reached"
                     break
-
-                scaled_loss = loss / grad_accum
-                scaler.scale(scaled_loss).backward()
-                accum_loss += float(loss.item()) / grad_accum
-
-            if non_finite_microbatch:
-                optimizer.zero_grad(set_to_none=True)
-                overflow_skips += 1
-                if overflow_skips >= 5:
-                    raise FloatingPointError(
-                        f"Repeated non-finite loss ({overflow_skips} skips) at step {step + 1}."
-                    )
-                continue
-
-            if config.training.grad_clip > 0.0:
-                scaler.unscale_(optimizer)
-                grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), config.training.grad_clip)
-                if not torch.isfinite(grad_norm):
-                    optimizer.zero_grad(set_to_none=True)
-                    scaler.update()
-                    overflow_skips += 1
-                    continue
-
-            prev_scale = scaler.get_scale() if use_amp else 1.0
-            scaler.step(optimizer)
-            scaler.update()
-            if use_amp and scaler.get_scale() < prev_scale:
-                overflow_skips += 1
+                step_x, step_y, step_m, step_tokens = _cap_step_batch_to_remaining_tokens(
+                    step_x, step_y, step_m, remaining_tokens, tokenizer.pad_id
+                )
             else:
-                scheduler.step()
+                step_tokens = int(step_m.sum().item())
+
+            n_step_samples = int(step_x.size(0))
+            step_committed = False
+            attempt = 0
+
+            while not step_committed:
+                optimizer.zero_grad(set_to_none=True)
+                accum_loss = 0.0
+                non_finite_microbatch = False
+                chunk_ranges = [
+                    (s, min(s + active_micro_batch, n_step_samples))
+                    for s in range(0, n_step_samples, active_micro_batch)
+                ]
+                active_grad_accum = len(chunk_ranges)
+
+                try:
+                    for chunk_idx, (c_start, c_end) in enumerate(chunk_ranges):
+                        if oom_fault_injector is not None:
+                            oom_fault_injector(step + 1, attempt, chunk_idx, active_micro_batch)
+
+                        input_ids = step_x[c_start:c_end].to(device)
+                        targets = step_y[c_start:c_end].to(device)
+                        attention_mask = step_m[c_start:c_end].to(device)
+                        chunk_tokens = max(1, int(attention_mask.sum().item()))
+                        loss_weight = float(chunk_tokens) / float(max(1, step_tokens))
+
+                        with torch.amp.autocast(
+                            device_type="cuda", dtype=amp_torch_dtype, enabled=use_amp
+                        ):
+                            _, loss = model(
+                                input_ids,
+                                attention_mask=attention_mask,
+                                targets=targets,
+                                pad_id=tokenizer.pad_id,
+                                gradient_checkpointing=active_grad_ckpt,
+                            )
+                        assert loss is not None
+                        if not torch.isfinite(loss):
+                            non_finite_microbatch = True
+                            break
+
+                        scaled_loss = loss * loss_weight
+                        scaler.scale(scaled_loss).backward()
+                        accum_loss += float(loss.item()) * loss_weight
+
+                    if non_finite_microbatch:
+                        optimizer.zero_grad(set_to_none=True)
+                        overflow_skips += 1
+                        if overflow_skips >= 5:
+                            raise FloatingPointError(
+                                f"Repeated non-finite loss ({overflow_skips} skips) at step {step + 1}."
+                            )
+                        epoch = next_epoch
+                        batch_in_epoch = next_batch_in_epoch
+                        step_committed = True
+                        break
+
+                    if config.training.grad_clip > 0.0:
+                        scaler.unscale_(optimizer)
+                        grad_norm = torch.nn.utils.clip_grad_norm_(
+                            model.parameters(), config.training.grad_clip
+                        )
+                        if not torch.isfinite(grad_norm):
+                            optimizer.zero_grad(set_to_none=True)
+                            scaler.update()
+                            overflow_skips += 1
+                            epoch = next_epoch
+                            batch_in_epoch = next_batch_in_epoch
+                            step_committed = True
+                            break
+
+                    prev_scale = scaler.get_scale() if use_scaler else 1.0
+                    scaler.step(optimizer)
+                    scaler.update()
+                    if use_scaler and scaler.get_scale() < prev_scale:
+                        overflow_skips += 1
+                    else:
+                        scheduler.step()
+
+                    epoch = next_epoch
+                    batch_in_epoch = next_batch_in_epoch
+                    step_committed = True
+
+                except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
+                    if (
+                        not isinstance(exc, torch.cuda.OutOfMemoryError)
+                        and "out of memory" not in str(exc).lower()
+                    ):
+                        raise
+                    optimizer.zero_grad(set_to_none=True)
+                    if device.type == "cuda":
+                        torch.cuda.empty_cache()
+
+                    old_mb = active_micro_batch
+                    old_accum = active_grad_accum
+                    old_ckpt = active_grad_ckpt
+                    if active_micro_batch > 1:
+                        active_micro_batch = max(1, active_micro_batch // 2)
+                        active_grad_accum = math.ceil(n_step_samples / active_micro_batch)
+                        action = "reduce_micro_batch"
+                    elif not active_grad_ckpt:
+                        active_grad_ckpt = True
+                        action = "enable_gradient_checkpointing"
+                    else:
+                        raise RuntimeError(
+                            "Out of memory during language training even at micro_batch=1 with gradient checkpointing. "
+                            "Decrease model.context_length or switch to configs/lightweight.json."
+                        ) from exc
+
+                    oom_recoveries += 1
+                    attempt += 1
+                    oom_events.append(
+                        {
+                            "step": step + 1,
+                            "attempt": attempt,
+                            "action": action,
+                            "old_micro_batch": old_mb,
+                            "new_micro_batch": active_micro_batch,
+                            "old_grad_accum": old_accum,
+                            "new_grad_accum": active_grad_accum,
+                            "old_grad_checkpointing": old_ckpt,
+                            "new_grad_checkpointing": active_grad_ckpt,
+                            "replayed_samples": n_step_samples,
+                        }
+                    )
+
+            if non_finite_microbatch or (
+                config.training.grad_clip > 0.0 and "grad_norm" in locals() and not torch.isfinite(grad_norm)
+            ):
+                continue
 
             completed_step = step + 1
             tokens_processed += step_tokens
             last_train_loss = accum_loss
             if initial_train_loss is None:
                 initial_train_loss = last_train_loss
+
+            state_extra_base["active_micro_batch"] = active_micro_batch
+            state_extra_base["active_grad_accum"] = active_grad_accum
+            state_extra_base["active_grad_checkpointing"] = active_grad_ckpt
 
             elapsed_sec = max(1e-6, time.perf_counter() - t0)
             toks_per_sec = round((tokens_processed - start_tokens) / elapsed_sec, 2)
@@ -644,7 +851,7 @@ def train_language_model(
             )
             if should_eval:
                 last_val_loss = evaluate_language_loss(
-                    model, val_loader, device, tokenizer.pad_id, use_amp
+                    model, val_loader, device, tokenizer.pad_id, use_amp, amp_torch_dtype
                 )
                 gen = generate_text(
                     model=model,
@@ -684,6 +891,7 @@ def train_language_model(
                         epoch=epoch,
                         batch_in_epoch=batch_in_epoch,
                         tokenizer_path=str(tokenizer_path),
+                        extra=dict(state_extra_base),
                     )
                 else:
                     no_improve_evals += 1
@@ -779,6 +987,7 @@ def train_language_model(
                     epoch=epoch,
                     batch_in_epoch=batch_in_epoch,
                     tokenizer_path=str(tokenizer_path),
+                    extra=dict(state_extra_base),
                 )
 
             if interrupt_after_step is not None and completed_step >= interrupt_after_step:
@@ -803,17 +1012,6 @@ def train_language_model(
     except KeyboardInterrupt:
         interrupted = True
         stopped_reason = "interrupted"
-    except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
-        if "out of memory" in str(exc).lower():
-            optimizer.zero_grad(set_to_none=True)
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
-            raise RuntimeError(
-                "Out of memory during language training. "
-                "Reduce training.batch_size, decrease model.context_length, "
-                "increase gradient_accumulation_steps, or switch to configs/lightweight.json."
-            ) from exc
-        raise
     finally:
         try:
             signal.signal(signal.SIGINT, previous_sigint)
@@ -821,7 +1019,7 @@ def train_language_model(
             pass
 
     final_val_loss = evaluate_language_loss(
-        model, val_loader, device, tokenizer.pad_id, use_amp
+        model, val_loader, device, tokenizer.pad_id, use_amp, amp_torch_dtype
     )
     if final_val_loss < best_val_loss:
         best_val_loss = final_val_loss
@@ -841,6 +1039,7 @@ def train_language_model(
             epoch=epoch,
             batch_in_epoch=batch_in_epoch,
             tokenizer_path=str(tokenizer_path),
+            extra=dict(state_extra_base),
         )
 
     save_checkpoint(
@@ -860,9 +1059,11 @@ def train_language_model(
         batch_in_epoch=batch_in_epoch,
         tokenizer_path=str(tokenizer_path),
         extra={
+            **state_extra_base,
             "stopped_reason": stopped_reason,
             "interrupted": interrupted,
-            "schedule_horizon_steps": schedule_horizon_steps,
+            "oom_recoveries": oom_recoveries,
+            "oom_events": oom_events,
         },
     )
 
@@ -914,6 +1115,13 @@ def train_language_model(
             "early_stopped": early_stopped,
             "interrupted": interrupted,
             "overflow_skips": overflow_skips,
+            "oom_recoveries": oom_recoveries,
+            "oom_events": oom_events,
+            "active_micro_batch_size": active_micro_batch,
+            "active_grad_accumulation_steps": active_grad_accum,
+            "effective_batch_size": loader_micro_batch * loader_grad_accum,
+            "gradient_checkpointing": active_grad_ckpt,
+            "amp_dtype": amp_label,
             "generated_samples": generated_samples,
             "dataset_stats": ds_stats,
         },
@@ -948,6 +1156,13 @@ def train_language_model(
         stopped_reason=stopped_reason,
         early_stopped=early_stopped,
         interrupted=interrupted,
+        oom_recoveries=oom_recoveries,
+        active_micro_batch_size=active_micro_batch,
+        active_grad_accumulation_steps=active_grad_accum,
+        effective_batch_size=loader_micro_batch * loader_grad_accum,
+        gradient_checkpointing=active_grad_ckpt,
+        amp_dtype=amp_label,
+        oom_events=oom_events,
         generated_samples=generated_samples,
         history=history,
     )

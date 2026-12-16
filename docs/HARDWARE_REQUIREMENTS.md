@@ -12,4 +12,11 @@ Synthetic JSONL release runs on this Windows host, two workers and 128 MiB budge
 
 Windows process peak working sets were read before process exit. The final run's separate peaks sum to 42.29 MiB before rounding. This is a conservative indicator, not a synchronized total or OS file-cache measurement. The 512 MiB target held on these synthetic runs. No full Wikipedia or CUDA benchmark was run. Leave disk space for input, the SQLite copy and hash index, split JSONL, temporary output and optional token binaries. See [reproduction commands](DATASET_PIPELINE.md).
 
-CUDA training measurements are now available in BENCHMARKS.md. Short model benchmarks passed on the RTX 3050. The reported memory target held for tested configurations only.
+## CUDA Training & Inference Memory Summary (16 December 2026)
+
+- **Sustained GPU Training (RTX 3050 6 GiB, `VEDH-7.5M`, 30 steps, `ctx=512`):**
+  - Recommended default (`fp16`, `micro_batch=8`, `accum=2`): `31,640.56 tok/s`, `1,580.25 MiB` allocated, `1,606.0 MiB` reserved, `2,621.5 MiB` total GPU used, `1,568.18 MiB` process peak RAM, `58.03°C` peak GPU temperature.
+  - Fastest peak (`fp16`, `micro_batch=16`, `accum=1`): `32,201.35 tok/s`, `3,068.0 MiB` reserved, `4,083.5 MiB` total GPU used (under `4.5 GiB` limit).
+  - With gradient checkpointing (`fp16`, `micro_batch=4`, `accum=2`): `22,191.47 tok/s`, `289.45 MiB` allocated, `342.0 MiB` reserved.
+- **Offline CPU Inference (Rust `vedh-cli`, `INT8` `.vedhq` default):** `23.35 MB` peak RSS, `8.07 MB` disk file, `164.80 tok/s` (`24.8x` less RAM than PyTorch CPU weight-only `578.09 MB`).
+- **Disk Storage Recommendation:** Allocate at least `387 MiB` for checkpoints/logs of Experiments A/B/C beyond the prepared binary/JSONL corpus storage.
