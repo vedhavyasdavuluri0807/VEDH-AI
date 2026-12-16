@@ -1,5 +1,9 @@
 # VEDH-AI
 
+**Local dataset milestone** · [Windows setup and synthetic run](docs/DATASET_PIPELINE.md) · [Memory benchmarks](docs/HARDWARE_REQUIREMENTS.md) · [Licensing](docs/DATASET_LICENSES.md) · [Open dependency findings](docs/DEPENDENCY_AUDIT.md)
+
+The new vedh-data CLI combines a Rust worker with an embedded Python adapter. It writes resumable, deduplicated train, validation and test splits for the existing BPE and training pipeline. This work is pending security review.
+
 **Version:** `0.3.0` | **Default Model:** `VEDH-7.5M` (`7,547,911` trainable parameters) | **License:** Apache License 2.0  
 **Repository:** https://github.com/vedhavyasdavuluri0807/VEDH-AI
 
@@ -79,8 +83,24 @@ python -m venv .venv
 | `python main.py dashboard` | Render the latest real training metrics from `logs/language_metrics.json`. |
 | `python main.py generate` / `chat` | Sample text or run offline chat (warns if untrained or under-trained). |
 | `python main.py simulate` / `evaluate` | Run isolated environment episodes (with SQLite memory) and full evaluation. |
+| `python main.py export-safetensors` | Export PyTorch checkpoints to weight-only `.safetensors` + `config.json` (plus optional parity fixture). |
 
-## 6. Actual Measured Benchmarks (RTX 3050 6 GB, PyTorch `2.14.1+cu126`)
+## 6. Rust Runtime & Memory-Efficient Inference (`rust/`)
+
+The Cargo workspace in `rust/` (`vedh-core`, `vedh-tensor`, `vedh-tokenizer`, `vedh-quant`, `vedh-inference`, `vedh-cli`) adds an offline, low-memory runtime compatible with existing PyTorch checkpoints via `export-safetensors`. **Recommended default inference precision:** `INT8` (`.vedhq`).
+
+```powershell
+# Export checkpoint to weight-only Safetensors
+.\.venv\Scripts\python.exe main.py export-safetensors --checkpoint checkpoints/production/pilot_final.pt --output checkpoints/production/safetensors_f32 --dtype f32
+
+# Quantize to INT8 (default) and benchmark against 10,240 validation tokens (requires WinLibs mingw64\bin on PATH to compile on Windows GNU)
+.\target\release\vedh-cli.exe quantize --model-dir checkpoints/production/safetensors_f32 --output-dir checkpoints/production/quant_i8 --format int8
+.\target\release\vedh-cli.exe benchmark --model-dir checkpoints/production/quant_i8 --tokenizer checkpoints/production/tokenizer_4096.json --prompt "The sun is" --tokens 32 --runs 5 --val-bin data/processed/simplewiki/val.bin --val-tokens 10240
+```
+
+On equivalent weight-only artifacts (`pilot_weights_only.pt`, `32.3 MB` vs `.vedhq` `8.1 MB`) across **10,240 identical validation tokens**, Rust INT8 reduces peak host RSS from `578.09 MB` (PyTorch CPU) to `23.29 MB` (**24.8x lower**), loads in `7.42 ms` (**17.1x faster**), and preserves exact validation perplexity (`865.90` vs FP32 `865.96`). See [docs/RUST_RUNTIME.md](docs/RUST_RUNTIME.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) for Windows build prerequisites, `RuntimeLimits` verification, full benchmarks, and PR/CI governance.
+
+## 7. Actual Measured Benchmarks (RTX 3050 6 GB, PyTorch `2.14.1+cu126`)
 
 ### Hardware Readiness (`VEDH-7.5M`, 7,547,911 params, CUDA FP16)
 
@@ -106,13 +126,15 @@ Recommended safe config for Windows RTX 3050 6 GB: `context_length=512`, `batch_
 | `joint` | 100.00% | 90.62% | 66.67% (`4/6`) | `6.3292 -> 6.7882` (`+0.4589`) |
 | `reduced_lr` | 100.00% | 84.38% | 33.33% (`2/6`) | `6.3292 -> 6.5806` (`+0.2513`) |
 
-## 7. Dataset Licensing & Limitations
+## 8. Dataset Licensing & Limitations
 
 - Only train on locally owned or permissively licensed datasets (`data/raw/` and `data/processed/` are gitignored).
 - `data/examples/` is a small original demonstration corpus (`dataset_tier: "demonstration"`), not a production pretraining dataset.
 - SQLite `EpisodicMemory` (`modifies_weights=False`) logs history only and does not update neural weights.
 - VEDH-AI makes no claims of consciousness, AGI, or human-level intelligence.
 
-## 8. License
+## 9. License
 
 Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE).
+
+Training readiness measurements and commands are in docs/BENCHMARKS.md and docs/TRAINING_GUIDE.md. Milestone 3 remains in progress.

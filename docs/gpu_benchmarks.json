@@ -1,0 +1,200 @@
+[
+  {
+    "context": 128,
+    "micro_batch": 1,
+    "precision": "fp32",
+    "accumulation": 1,
+    "effective_batch": 1,
+    "parameters": 7547911,
+    "stable": true,
+    "loss": 5.858381271362305,
+    "gradient_norm": 7.16279935836792,
+    "tokens_per_second": 6634.436092409633,
+    "peak_allocated_mib": 163.17919921875,
+    "peak_reserved_mib": 188.0,
+    "checkpointing": false,
+    "process_peak_ram_mib": 1234.375,
+    "timings_seconds": {
+      "forward": 0.022389899999780027,
+      "backward": 0.025930499999958556,
+      "optimizer": 0.028852699999788456
+    },
+    "status": "measured"
+  },
+  {
+    "context": 128,
+    "micro_batch": 1,
+    "precision": "fp16",
+    "accumulation": 1,
+    "effective_batch": 1,
+    "parameters": 7547911,
+    "stable": true,
+    "loss": 5.901275634765625,
+    "gradient_norm": 8.633489608764648,
+    "tokens_per_second": 5096.165235144746,
+    "peak_allocated_mib": 162.1806640625,
+    "peak_reserved_mib": 192.0,
+    "checkpointing": false,
+    "process_peak_ram_mib": 1516.44140625,
+    "timings_seconds": {
+      "forward": 0.02613240000027872,
+      "backward": 0.04490280000072744,
+      "optimizer": 0.02943249999998443
+    },
+    "status": "measured"
+  },
+  {
+    "context": 128,
+    "micro_batch": 1,
+    "precision": "bf16",
+    "accumulation": 1,
+    "effective_batch": 1,
+    "parameters": 7547911,
+    "stable": true,
+    "loss": 5.900634765625,
+    "gradient_norm": 8.64393138885498,
+    "tokens_per_second": 5255.648282153302,
+    "peak_allocated_mib": 162.17919921875,
+    "peak_reserved_mib": 192.0,
+    "checkpointing": false,
+    "process_peak_ram_mib": 1741.4296875,
+    "timings_seconds": {
+      "forward": 0.03031509999982518,
+      "backward": 0.04336199999988821,
+      "optimizer": 0.02374190000045928
+    },
+    "status": "measured"
+  },
+  {
+    "context": 256,
+    "micro_batch": 2,
+    "precision": "fp16",
+    "accumulation": 1,
+    "effective_batch": 2,
+    "parameters": 7547911,
+    "stable": true,
+    "loss": 6.8980560302734375,
+    "gradient_norm": 6.632588863372803,
+    "tokens_per_second": 15163.01350084467,
+    "peak_allocated_mib": 241.56494140625,
+    "peak_reserved_mib": 264.0,
+    "checkpointing": false,
+    "process_peak_ram_mib": 1769.76953125,
+    "timings_seconds": {
+      "forward": 0.055041500000243104,
+      "backward": 0.05000880000034158,
+      "optimizer": 0.030015199999525066
+    },
+    "status": "measured"
+  },
+  {
+    "context": 512,
+    "micro_batch": 4,
+    "precision": "fp16",
+    "accumulation": 1,
+    "effective_batch": 4,
+    "parameters": 7547911,
+    "stable": true,
+    "loss": 7.550754547119141,
+    "gradient_norm": 3.1770148277282715,
+    "tokens_per_second": 29240.2044244185,
+    "peak_allocated_mib": 841.91455078125,
+    "peak_reserved_mib": 854.0,
+    "checkpointing": false,
+    "process_peak_ram_mib": 1774.26953125,
+    "timings_seconds": {
+      "forward": 0.10119040000017776,
+      "backward": 0.15300040000010995,
+      "optimizer": 0.0259713999998894
+    },
+    "status": "measured"
+  },
+  {
+    "context": 512,
+    "micro_batch": 8,
+    "precision": "fp16",
+    "accumulation": 1,
+    "effective_batch": 8,
+    "parameters": 7547911,
+    "stable": true,
+    "loss": 7.775291442871094,
+    "gradient_norm": 3.090257406234741,
+    "tokens_per_second": 24671.4550933582,
+    "peak_allocated_mib": 1551.71142578125,
+    "peak_reserved_mib": 1600.0,
+    "checkpointing": false,
+    "process_peak_ram_mib": 1784.36328125,
+    "timings_seconds": {
+      "forward": 0.24924899999996342,
+      "backward": 0.38507459999937055,
+      "optimizer": 0.029763699999875826
+    },
+    "status": "measured"
+  },
+  {
+    "context": 512,
+    "micro_batch": 16,
+    "precision": "fp16",
+    "accumulation": 1,
+    "effective_batch": 16,
+    "parameters": 7547911,
+    "stable": true,
+    "loss": 7.939775466918945,
+    "gradient_norm": 2.1596925258636475,
+    "tokens_per_second": 25513.246987326438,
+    "peak_allocated_mib": 2983.30517578125,
+    "peak_reserved_mib": 3068.0,
+    "checkpointing": false,
+    "process_peak_ram_mib": 1794.61328125,
+    "timings_seconds": {
+      "forward": 0.4920644000003449,
+      "backward": 0.7628851000008581,
+      "optimizer": 0.029402900000150112
+    },
+    "status": "measured"
+  },
+  {
+    "context": 512,
+    "micro_batch": 4,
+    "precision": "fp16",
+    "accumulation": 2,
+    "effective_batch": 8,
+    "parameters": 7547911,
+    "stable": true,
+    "loss": 7.50282096862793,
+    "gradient_norm": 3.0723307132720947,
+    "tokens_per_second": 30620.470075853078,
+    "peak_allocated_mib": 868.44775390625,
+    "peak_reserved_mib": 878.0,
+    "checkpointing": false,
+    "process_peak_ram_mib": 1795.05859375,
+    "timings_seconds": {
+      "forward": 0.20178069999928994,
+      "backward": 0.30925440000009985,
+      "optimizer": 0.024031799999647774
+    },
+    "status": "measured"
+  },
+  {
+    "context": 512,
+    "micro_batch": 4,
+    "precision": "fp16",
+    "accumulation": 1,
+    "effective_batch": 4,
+    "parameters": 7547911,
+    "stable": true,
+    "loss": 7.550754547119141,
+    "gradient_norm": 3.1770148277282715,
+    "tokens_per_second": 21929.442980866177,
+    "peak_allocated_mib": 268.94287109375,
+    "peak_reserved_mib": 342.0,
+    "checkpointing": true,
+    "process_peak_ram_mib": 1795.08984375,
+    "timings_seconds": {
+      "forward": 0.10259200000018609,
+      "backward": 0.24613410000029035,
+      "optimizer": 0.024835600000187696
+    },
+    "status": "measured"
+  }
+]

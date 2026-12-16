@@ -40,6 +40,11 @@ logs/*
 *.sqlite
 *.sqlite3
 
+# Rust build artifacts and quantized binary weights
+target/
+*.vedhq
+*.vedhq4
+
 # Credentials and environment secrets
 .env
 .env.*

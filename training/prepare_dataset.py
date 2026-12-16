@@ -125,8 +125,11 @@ def _get_process_rss_mb() -> float:
 
         pmc = PROCESS_MEMORY_COUNTERS()
         pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
-        handle = ctypes.windll.kernel32.GetCurrentProcess()
-        if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+        current = ctypes.WinDLL("kernel32").GetCurrentProcess
+        current.restype = ctypes.c_void_p
+        memory_info = ctypes.WinDLL("psapi").GetProcessMemoryInfo
+        memory_info.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESS_MEMORY_COUNTERS), ctypes.c_ulong]
+        if memory_info(current(), ctypes.byref(pmc), pmc.cb):
             return round(pmc.WorkingSetSize / (1024 ** 2), 2)
     try:
         with open("/proc/self/status", "r", encoding="utf-8") as f:
